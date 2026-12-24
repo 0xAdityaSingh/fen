@@ -641,6 +641,7 @@ extension Guard {
         guard let app = current, !app.isTerminated else { throw Screen.Problem(message: "Look first.") }
         guard !Guard.isHandsOff(name(app)) else { throw Screen.Problem(message: "\(name(app)) can be read but not controlled.") }
         guide.ghost(true)
+        defer { guide.outline(nil) } // however this ends, the box goes with it
         let n = (args["item"] as? NSNumber)?.intValue
         switch tool {
         case "click", "click_at":
@@ -690,7 +691,9 @@ extension Guard {
             try await screen.scroll(up: args["direction"] as? String == "up", at: it, times: max(1, min(10, (args["times"] as? NSNumber)?.intValue ?? 1)))
         default: throw Screen.Problem(message: "There’s no such tool.")
         }
-        try await Task.sleep(for: .milliseconds(500))
+        try await Task.sleep(for: .milliseconds(250))
+        guide.outline(nil)
+        try await Task.sleep(for: .milliseconds(250))
         // Show the result straight away, which saves a round trip.
         return try await see(app, changes: true)
     }
