@@ -16,8 +16,8 @@ cat > Fen.app/Contents/Info.plist <<'P'
 <key>CFBundleName</key><string>Fen</string>
 <key>CFBundleExecutable</key><string>Fen</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.9.4</string>
-<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>0.9.5</string>
+<key>CFBundleVersion</key><string>6</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>NSHumanReadableCopyright</key><string>© 2026 0xAdityaSingh. MIT license.</string>
 <key>NSMicrophoneUsageDescription</key><string>So you can talk to your assistant. It listens only after you start it.</string>
