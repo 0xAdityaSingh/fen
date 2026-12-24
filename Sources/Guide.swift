@@ -28,7 +28,7 @@ import SwiftUI
     @ObservationIgnored private var spot = CGPoint.zero     // where it's parked
     @ObservationIgnored private var life: Task<Void, Never>?
 
-    static let bodySize = CGSize(width: 130, height: 130), bubbleSize = CGSize(width: 400, height: 320)
+    static let bodySize = CGSize(width: 130, height: 130), bubbleSize = CGSize(width: 400, height: 430)
 
     func attach(layer: NSPanel, body: NSPanel?, bubble: NSPanel?) {
         self.layer = layer; self.body = body; self.bubble = bubble

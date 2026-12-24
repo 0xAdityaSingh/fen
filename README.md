@@ -1,10 +1,12 @@
+<img src="docs/app-icon.png" width="112" alt="Fen's icon">
+
 # Fen
 
 A little helper that lives on your Mac. Say what you want, and Fen takes the mouse, clicks, types and gets it done.
 
 [![Watch the film](docs/poster.jpg)](https://0xadityasingh.github.io/fen/#film)
 
-**[Website and film](https://0xadityasingh.github.io/fen/)**
+**[Download Fen](https://github.com/0xAdityaSingh/fen/releases/latest/download/Fen.dmg)** · [How to install](#install) · [Website and film](https://0xadityasingh.github.io/fen/)
 
 - **Hands-free.** Press <kbd>Control</kbd> <kbd>Space</kbd> and talk. No button to hold.
 - **Real actions.** Opens apps and folders, runs commands, reads the window in front of you, clicks and types.
@@ -16,40 +18,72 @@ A little helper that lives on your Mac. Say what you want, and Fen takes the mou
 
 You need a Mac with Apple silicon (M1 or later) and macOS 15 or later.
 
-1. Get Apple's command line tools, if you don't have them:
+### 1. Download Fen and drag it into Applications
 
-   ```sh
-   xcode-select --install
-   ```
+Get **[Fen.dmg](https://github.com/0xAdityaSingh/fen/releases/latest/download/Fen.dmg)**, open it, and drag Fen onto the Applications folder.
 
-2. Download and build Fen:
+<img src="docs/install/1-drag.jpg" width="620" alt="The Fen window, with an arrow from Fen to the Applications folder">
 
-   ```sh
-   git clone https://github.com/0xAdityaSingh/fen.git
-   cd fen
-   ./build.sh
-   ```
+### 2. Get past the first warning
 
-   The first build makes a signing certificate that only your Mac uses, so macOS remembers Fen's permissions when you update it. It is kept in its own keychain.
+Open Fen from Applications. macOS will say it couldn't verify it. That's because Fen is a beta that Apple hasn't checked yet, which needs a paid developer account. All the code is here for you to read, and you can [build it yourself](#build-it-yourself) instead if you'd rather not skip the check.
 
-3. Open it (move it to Applications first if you like):
+If you're happy to go on, click **Done**, not Move to Trash.
 
-   ```sh
-   open Fen.app
-   ```
+<img src="docs/install/2-blocked.jpg" width="620" alt="The macOS message saying Fen was not opened, with Done highlighted">
 
-4. Click Fen in the menu bar, choose **Model**, and connect one:
+Then open **System Settings › Privacy & Security**, scroll down to Security, and click **Open Anyway**. macOS asks for your password. You do this once for each version you download.
 
-   | Model | What you need |
-   |---|---|
-   | Claude plan | [Claude Code](https://claude.com/product/claude-code), signed in |
-   | ChatGPT plan | [Codex](https://developers.openai.com/codex/cli), signed in |
-   | OpenAI, Gemini, OpenRouter | An API key |
-   | Ollama | [Ollama](https://ollama.com) running, with a model that can use tools |
+<img src="docs/install/3-open-anyway.jpg" width="620" alt="Privacy and Security settings, with Open Anyway highlighted">
 
-5. Under **Access**, turn on **See and use apps**. macOS also asks for the microphone and speech recognition the first time you talk.
+Only do this for a copy you downloaded from this page. Some work and school Macs don't allow it.
 
-To update, run `git pull && ./build.sh`, then open Fen again.
+### 3. Follow Fen
+
+Fen shows up on your screen and helps you with the rest.
+
+<img src="docs/install/4-welcome.jpg" width="620" alt="Fen saying hello">
+
+**Choose an AI.** Anything you've already set up says Use.
+
+<img src="docs/install/5-choose-ai.jpg" width="620" alt="Fen asking which AI to use">
+
+| Model | What you need |
+|---|---|
+| Claude plan | [Claude Code](https://claude.com/product/claude-code), signed in |
+| ChatGPT plan | [Codex](https://developers.openai.com/codex/cli), signed in |
+| OpenAI, Gemini, OpenRouter | An API key |
+| Ollama | [Ollama](https://ollama.com) running, with a model that can use tools |
+
+**Let Fen use your apps.** When macOS opens the Accessibility list, switch Fen on. This is what lets it read the window you're in, click and type.
+
+<img src="docs/install/6-access.jpg" width="620" alt="The Accessibility list, with Fen switched on">
+
+**Let Fen hear you**, or choose to type instead. Then press <kbd>Control</kbd> <kbd>Space</kbd> and say "Open my Downloads".
+
+<sub>Fen's own screens are pictures from the app. The macOS windows are drawings, so yours may look a little different.</sub>
+
+### Keep it around
+
+Fen's face sits in the menu bar while it's running. Click it and turn on **Open at login** to have it start with your Mac.
+
+### Update
+
+Download the newest Fen.dmg and drag it into Applications again, replacing the old one. Your settings stay.
+
+### Build it yourself
+
+No download warning this way, because it's made on your own Mac.
+
+```sh
+xcode-select --install   # Apple's command line tools, if you don't have them
+git clone https://github.com/0xAdityaSingh/fen.git
+cd fen
+./build.sh
+cp -R Fen.app /Applications/ && open /Applications/Fen.app
+```
+
+The first build makes a signing certificate that only your Mac uses, so macOS remembers Fen's permissions when you update it. It is kept in its own keychain. To update, quit Fen, run `git pull && ./build.sh`, and copy it over again.
 
 ## Using it
 
@@ -60,6 +94,8 @@ To update, run `git pull && ./build.sh`, then open Fen again.
 | Stop what it's doing | <kbd>Esc</kbd> twice |
 | Move it | Drag it |
 | Turn sounds off | Menu bar, then **Sounds** |
+| Hide it from the screen | Menu bar, then **Keep on screen** |
+| See the welcome guide again | Menu bar, then **Access** |
 | Change its look or name | Menu bar, then **Appearance** |
 
 If Fen can't hear you, turn on Dictation in System Settings › Keyboard. It needs your Mac's own speech recognition.
@@ -76,7 +112,8 @@ If Fen can't hear you, turn on Dictation in System Settings › Keyboard. It nee
 
 ```
 Sources/     the app, in Swift, with no other packages
-scripts/     signing
+Resources/   the app icon and the DMG's background
+scripts/     signing, and release.sh, which makes Fen.dmg
 docs/        the website
 video/       the film's storyboard and source
 build.sh     builds, signs and checks Fen.app
@@ -88,7 +125,7 @@ build.sh     builds, signs and checks Fen.app
 | `Screen.swift` | Reads windows, clicks and types |
 | `Guide.swift` | Moves the character and your mouse |
 | `Models.swift`, `ChatGPT.swift` | The other models |
-| `Menu.swift` | The menu bar panel |
+| `Menu.swift`, `Welcome.swift` | The menu bar panel and the welcome guide |
 | `Characters.swift` | Draws the nine characters |
 | `Hobbies.swift`, `Sounds.swift` | What it does when left alone, and its little noises |
 
@@ -98,7 +135,7 @@ To make the film again, run `video/source/make.sh` (needs Python with numpy).
 
 ## Remove it
 
-Quit Fen and delete `Fen.app`. To clear everything else:
+Turn off **Open at login**, quit Fen, and delete it from Applications. To clear everything else:
 
 ```sh
 security delete-keychain ~/Library/Keychains/dot-signing.keychain-db

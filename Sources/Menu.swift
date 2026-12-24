@@ -1,3 +1,4 @@
+import ServiceManagement
 import SwiftUI
 
 /// The menu bar panel: one quiet page, with details a click away.
@@ -10,12 +11,13 @@ struct MenuPanel: View {
     @State private var open = false     // Fen holds still while the panel is closed
     @State private var canUse = AXIsProcessTrusted()
     @State private var canPicture = CGPreflightScreenCaptureAccess()
+    @State private var atLogin = SMAppService.mainApp.status == .enabled
     @FocusState private var asking: Bool
     @Environment(\.dismiss) private var dismiss
 
     /// Every page is the same size. The menu's window doesn't follow its content, so a taller page would push
     /// its own header, and the way back, out of sight. Long pages scroll under a header that stays.
-    static let size = CGSize(width: 320, height: 400)
+    static let size = CGSize(width: 320, height: 444)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -32,6 +34,7 @@ struct MenuPanel: View {
             open = true
             canUse = AXIsProcessTrusted()
             canPicture = CGPreflightScreenCaptureAccess()
+            atLogin = SMAppService.mainApp.status == .enabled
             Task { await me.brains.refresh() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in open = false }
@@ -78,6 +81,13 @@ struct MenuPanel: View {
             Switch("Keep on screen", icon: "macwindow.on.rectangle", isOn: $me.shown)
             Line()
             Switch("Sounds", icon: "speaker.wave.2", isOn: $me.sounds)
+            Line()
+            Switch("Open at login", icon: "power", isOn: .init(get: { atLogin }, set: { on in
+                // macOS keeps this one, so show what it says rather than what was asked.
+                do { on ? try SMAppService.mainApp.register() : try SMAppService.mainApp.unregister() } catch { NSLog("Fen: open at login: %@", "\(error)") }
+                atLogin = SMAppService.mainApp.status == .enabled
+                if on, !atLogin { SMAppService.openSystemSettingsLoginItems() }
+            }))
         }
         Spacer(minLength: 0)
         HStack {
@@ -238,6 +248,7 @@ struct MenuPanel: View {
             }
         }
         Note((canPicture ? "" : "After turning on pictures, quit and reopen Fen. ") + "Password managers are always off limits, and password fields are never read.")
+        Button("Show the welcome guide") { dismiss(); me.beginTour() }.buttonStyle(.link).font(.system(size: 12)).padding(.horizontal, 4)
     }
     private func permission(_ title: String, _ about: String, _ on: Bool, _ ask: @escaping () -> Void) -> some View {
         HStack {
@@ -254,7 +265,7 @@ struct MenuPanel: View {
 
 // MARK: - One service
 
-private struct ProviderPage: View {
+struct ProviderPage: View {
     let me: Assistant
     let provider: Provider
     var done: () -> Void
@@ -422,7 +433,7 @@ private struct ModelRow: View {
     }
 }
 
-private struct Tile: View {
+struct Tile: View {
     var provider: Provider, size: CGFloat
     init(_ p: Provider, size: CGFloat = 25) { provider = p; self.size = size }
     var body: some View {
@@ -433,7 +444,7 @@ private struct Tile: View {
 
 // MARK: - Pieces
 
-private struct Card<Content: View>: View {
+struct Card<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         VStack(spacing: 0) { content }.background(.primary.opacity(0.05)).clipShape(.rect(cornerRadius: 10, style: .continuous))
@@ -446,7 +457,7 @@ private struct Field: ViewModifier {
             .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(.primary.opacity(0.1), lineWidth: 0.5))
     }
 }
-private struct Line: View {
+struct Line: View {
     var inset: CGFloat = 39
     var body: some View { Rectangle().fill(.primary.opacity(0.08)).frame(height: 0.5).padding(.leading, inset) }
 }
@@ -455,7 +466,7 @@ private struct Note: View {
     init(_ text: String) { self.text = text }
     var body: some View { Text(text).font(.system(size: 11.5)).foregroundStyle(.secondary).lineSpacing(1.5).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4) }
 }
-private struct Hover: ButtonStyle {
+struct Hover: ButtonStyle {
     var corner: CGFloat = 0
     @State private var over = false
     func makeBody(configuration: Configuration) -> some View {

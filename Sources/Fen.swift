@@ -531,6 +531,13 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
     private(set) var gaze = CGSize.zero
     private(set) var dozing = false
     private(set) var hobby: Hobby?
+    /// Where the welcome guide has got to. Kept, so quitting halfway doesn't lose it.
+    private(set) var tour = (UserDefaults.standard.object(forKey: "tour") as? Int).flatMap(Tour.init) {
+        didSet { UserDefaults.standard.set(tour?.rawValue, forKey: "tour"); stir(); onShown() }
+    }
+    func beginTour() { if listening || busy { end() }; tour = .hello }
+    func nextStep() { withAnimation(.spring(duration: 0.35, bounce: 0.15)) { tour = tour?.next } }
+    func endTour() { tour = nil; Sound.done.play(); flash("I’m right here when you need me.") }
     private(set) var upset = false          // the last job didn't work out
     var work: Work { caption == "Thinking" ? .thinking : caption.hasPrefix("Looking") || caption.hasPrefix("Read") || caption.hasPrefix("Search") ? .looking : .doing }
     var shown = UserDefaults.standard.object(forKey: "shown") as? Bool ?? true { didSet { UserDefaults.standard.set(shown, forKey: "shown"); onShown() } }
@@ -582,6 +589,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
         nap?.cancel()
         if dozing { dozing = false }
         if hobby != nil { withAnimation(.spring(duration: 0.3)) { hobby = nil } }
+        guard tour == nil else { return }
         nap = Task {
             @MainActor func wait(_ seconds: Double) async -> Bool { try? await Task.sleep(for: .seconds(seconds)); let quiet = phase == .rest; return quiet && !Task.isCancelled }
             var last: Hobby?
@@ -619,7 +627,9 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
         show(.reply, text)
         job = Task {
             try? await Task.sleep(for: .seconds(max(2.2, Double(text.count) / 14)))
-            if !Task.isCancelled { show(listening ? .listening : .rest) }
+            guard !Task.isCancelled else { return }
+            if tour == .go, !upset { tour = nil } // it worked, so there's nothing left to show
+            show(listening ? .listening : .rest)
         }
     }
     func toggle() { listening || busy ? end() : begin() }
@@ -1055,7 +1065,7 @@ struct Bubble: View {
 
     var body: some View {
         let g = me.guide, corner = Alignment(horizontal: g.onLeft ? .leading : .trailing, vertical: g.low ? .bottom : .top)
-        let shape = RoundedRectangle(cornerRadius: me.phase == .ask ? 22 : 19, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: me.phase == .ask || (me.phase == .rest && me.tour != nil) ? 24 : 19, style: .continuous)
         ZStack(alignment: corner) {
             Color.clear
             if visible {
@@ -1077,7 +1087,7 @@ struct Bubble: View {
     private var visible: Bool {
         if me.guide.carried { return false }
         return switch me.phase {
-        case .rest: me.hovering
+        case .rest: me.hovering || me.tour != nil
         case .working: !me.guide.helping // its hands are doing the talking
         default: true
         }
@@ -1085,6 +1095,8 @@ struct Bubble: View {
 
     @ViewBuilder private var content: some View {
         switch me.phase {
+        case .rest where me.tour != nil:
+            Welcome(me: me, step: me.tour!)
         case .rest:
             HStack(spacing: 7) {
                 Text("Talk").font(.system(size: 12.5, weight: .medium))
@@ -1163,6 +1175,8 @@ struct Bubble: View {
 // MARK: - App
 
 /// Reacts to the first click without bringing the app forward.
+/// Takes the keyboard only when there's a field to type in.
+final class Panel: NSPanel { override var canBecomeKey: Bool { true } }
 final class BubbleHost: NSHostingView<Bubble> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
@@ -1192,7 +1206,7 @@ final class BodyHost: NSHostingView<DotBody> {
         listenForHotKey()
         if !UserDefaults.standard.bool(forKey: "met") { // first launch: there's no window, so say hello
             UserDefaults.standard.set(true, forKey: "met")
-            me.hello()
+            me.beginTour()
         }
         monitors = [
             NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in self?.hover() },
@@ -1214,7 +1228,8 @@ final class BodyHost: NSHostingView<DotBody> {
     func applicationWillTerminate(_: Notification) { me.end(); me.brains.chatgpt.stop() }
 
     private func float(_ view: NSView) -> NSPanel {
-        let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let p = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.becomesKeyOnlyIfNeeded = true
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = false
@@ -1226,7 +1241,7 @@ final class BodyHost: NSHostingView<DotBody> {
     }
     @objc private func place() { me.guide.recheck(); show() }
     /// Hidden Fens still turn up when called.
-    private func show() { for w in windows { if me.shown || me.phase != .rest { w.orderFrontRegardless() } else { w.orderOut(nil) } } }
+    private func show() { for w in windows { if me.shown || me.phase != .rest || me.tour != nil { w.orderFrontRegardless() } else { w.orderOut(nil) } } }
     private func hover() { me.watch(CGEvent(source: nil)?.location ?? .zero) }
     /// ⌃Space from any app. A Carbon hot key needs no Accessibility permission.
     private func listenForHotKey() {

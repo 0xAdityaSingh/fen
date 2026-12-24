@@ -3,3 +3,4 @@
 # Rendered films are big: run video/source/make.sh to make them again
 video/*.mp4
 *.skill
+*.dmg
