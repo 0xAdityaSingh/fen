@@ -60,11 +60,13 @@ enum Vault {
     private(set) var models: [Provider: [String]] = [:]
     private(set) var provider: Provider
     private(set) var picks: [String: String]
-    private(set) var names: [String: String]    // what ChatGPT calls its models
+    private(set) var names: [String: String]    // what a service calls its models
+    private(set) var notes: [String: String] = [:]  // and says about them
     let chatgpt = ChatGPT()
     @ObservationIgnored var onChange: () -> Void = {}
 
-    static let claudeModels = ["sonnet", "opus", "haiku"]
+    /// Where Claude starts out: quick, and easy on a plan. The rest of the list comes from Claude Code.
+    private static let first = "sonnet"
 
     init() {
         let d = UserDefaults.standard
@@ -73,14 +75,11 @@ enum Vault {
         names = d.dictionary(forKey: "names") as? [String: String] ?? [:]
         // Remembered so the menu needn't open the Keychain just to draw itself.
         connected = Set((d.stringArray(forKey: "connected") ?? []).compactMap(Provider.init))
-        models[.claude] = Self.claudeModels
     }
     var model: String? { pick(provider) }
-    func pick(_ p: Provider) -> String? { picks[p.rawValue] ?? (p == .claude ? "sonnet" : nil) }
+    func pick(_ p: Provider) -> String? { picks[p.rawValue] ?? (p == .claude ? Self.first : nil) }
     var summary: String { connected.contains(provider) ? model.map { title($0, provider) } ?? "Choose a model" : "Not connected" }
-    func title(_ model: String, _ p: Provider) -> String {
-        switch p { case .claude: "Claude \(model.capitalized)"; case .chatgpt: names[model] ?? Self.pretty(model); default: Self.pretty(model) }
-    }
+    func title(_ model: String, _ p: Provider) -> String { [.claude, .chatgpt].contains(p) ? names[model] ?? Self.pretty(model) : Self.pretty(model) }
     /// "google/gemini-3.1-flash-lite" → "Gemini 3.1 Flash Lite"
     nonisolated static func pretty(_ id: String) -> String {
         let words = (id.split(separator: "/").last ?? "").split(whereSeparator: { "-:_".contains($0) }).map { $0.first?.isLetter == true && $0.count > 2 ? $0.prefix(1).uppercased() + $0.dropFirst() : String($0) }
@@ -110,11 +109,31 @@ enum Vault {
     func refresh() async {
         async let claude = Self.claudeSignedIn(), local = try? Self.list(.ollama, key: nil)
         mark(.claude, await claude)
+        if connected.contains(.claude), models[.claude] == nil { await loadClaude() }
         let found = await local
         models[.ollama] = found ?? []
         mark(.ollama, found?.isEmpty == false)
         // Only ever on because the user chose it; off again if they signed out of Codex.
         if connected.contains(.chatgpt), await !ChatGPT.ready() { mark(.chatgpt, false) }
+    }
+    /// Asks Claude Code what it can use. That sends nothing to a model.
+    private func loadClaude() async {
+        guard let path = Claude.path else { return }
+        let ask = #"{"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}"# + "\n"
+        let r = await Shell.run(path, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--setting-sources", "", "--strict-mcp-config", "--tools", ""], seconds: 20, errors: false, input: ask, most: 1_000_000)
+        let found = Self.claudeModels(r.output)
+        for m in found { names[m.id] = m.name; notes[m.id] = m.about }
+        models[.claude] = found.isEmpty ? [Self.first] : found.map(\.id)
+        save()
+    }
+    /// The current ones first, then older ones. "default" is one of the others under another name.
+    nonisolated static func claudeModels(_ lines: String) -> [(id: String, name: String, about: String)] {
+        let all = lines.split(separator: "\n").compactMap { ((try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any])?["response"] as? [String: Any] }.compactMap { ($0["response"] as? [String: Any])?["models"] as? [[String: Any]] }.first ?? []
+        let old = { (m: [String: Any]) in m["overflow"] as? Bool == true }
+        return (all.filter { !old($0) } + all.filter(old)).compactMap { m in
+            guard let id = m["value"] as? String, id != "default" else { return nil }
+            return (id, m["displayName"] as? String ?? pretty(id), m["description"] as? String ?? "")
+        }
     }
     private nonisolated static func claudeSignedIn() async -> Bool {
         guard let path = Claude.path else { return false }
@@ -180,7 +199,8 @@ enum Vault {
         onChange()
     }
     func load(_ p: Provider) async throws {
-        guard p != .claude, connected.contains(p) else { return }
+        guard connected.contains(p) else { return }
+        if p == .claude { return await loadClaude() }
         if p == .chatgpt { return try await loadChatGPT() }
         models[p] = try await Self.list(p, key: p.needsKey ? Vault.read(p) : nil)
     }
@@ -416,12 +436,19 @@ enum API {
 
 /// Runs one program with a time limit. Fen's own settings and keys aren't passed on.
 enum Shell {
+    /// Looked up each time, because the user may install it while Fen is running.
+    static func find(_ tool: String, also: [String] = []) -> String? {
+        let home = NSHomeDirectory(), node = home + "/.nvm/versions/node"
+        let versions = ((try? FileManager.default.contentsOfDirectory(atPath: node)) ?? []).sorted { $0.compare($1, options: .numeric) == .orderedDescending }.map { "\(node)/\($0)/bin/" }
+        let places = ["/opt/homebrew/bin/", "/usr/local/bin/"] + ["/.local/bin/", "/.claude/local/", "/.npm-global/bin/", "/.bun/bin/", "/.volta/bin/", "/.cargo/bin/"].map { home + $0 } + versions
+        return (places.map { $0 + tool } + also).first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
     static func environment(beside path: String = "") -> [String: String] {
         // Some programs need the one installed next to them, such as node.
         let own = path.isEmpty ? "" : (path as NSString).deletingLastPathComponent + ":"
         return ["HOME": NSHomeDirectory(), "USER": NSUserName(), "LANG": "en_US.UTF-8", "TMPDIR": NSTemporaryDirectory(), "PATH": own + "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"]
     }
-    static func run(_ path: String, _ args: [String], seconds: Double, errors: Bool = true) async -> (output: String, code: Int32) {
+    static func run(_ path: String, _ args: [String], seconds: Double, errors: Bool = true, input: String = "", most: Int = 12000) async -> (output: String, code: Int32) {
         let p = Process(), pipe = Pipe()
         p.executableURL = URL(filePath: path)
         p.arguments = args
@@ -429,7 +456,8 @@ enum Shell {
         let home = URL.applicationSupportDirectory.appending(path: "Dot")
         try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         p.currentDirectoryURL = home
-        p.standardInput = FileHandle.nullDevice
+        let feed = Pipe()
+        p.standardInput = input.isEmpty ? FileHandle.nullDevice : feed
         p.standardOutput = pipe
         p.standardError = errors ? pipe : FileHandle.nullDevice
         // Told by the system when it ends. waitUntilExit can wait forever when called from another thread than run().
@@ -437,13 +465,14 @@ enum Shell {
         p.terminationHandler = { _ in end.finish() }
         return await withTaskCancellationHandler {
             do { try p.run() } catch { return ("It couldn't be started.", 127) }
+            if !input.isEmpty { try? feed.fileHandleForWriting.write(contentsOf: Data(input.utf8)); try? feed.fileHandleForWriting.close() }
             let limit = Task { try await Task.sleep(for: .seconds(seconds)); p.terminate() }
             let data = await Task.detached { pipe.fileHandleForReading.readDataToEndOfFile() }.value
             for await _ in ended {}
             while p.isRunning { usleep(1000) } // the handler can fire a moment before the status is ready
             limit.cancel()
             let s = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            return (s.count > 12000 ? s.prefix(12000) + "… (cut)" : s, p.terminationStatus)
+            return (s.count > most ? s.prefix(most) + "… (cut)" : s, p.terminationStatus)
         } onCancel: { if p.isRunning { p.terminate() } }
     }
 }

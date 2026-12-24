@@ -6,14 +6,7 @@ import AppKit
 @MainActor final class ChatGPT {
     static var testPath: String?
     static var openPage: (URL) -> Void = { NSWorkspace.shared.open($0) }
-    /// Looked up each time, because the user may install it while Fen is running.
-    static var path: String? {
-        if let testPath { return testPath }
-        let home = NSHomeDirectory(), node = home + "/.nvm/versions/node"
-        let versions = ((try? FileManager.default.contentsOfDirectory(atPath: node)) ?? []).sorted(by: >).map { "\(node)/\($0)/bin/codex" }
-        return (["/opt/homebrew/bin/codex", "/usr/local/bin/codex", home + "/.local/bin/codex", home + "/.npm-global/bin/codex", home + "/.bun/bin/codex", home + "/.volta/bin/codex",
-                 home + "/.cargo/bin/codex", "/Applications/Codex.app/Contents/Resources/codex"] + versions).first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
+    static var path: String? { testPath ?? Shell.find("codex", also: ["/Applications/Codex.app/Contents/Resources/codex"]) }
 
     private var process: Process?
     private var input: FileHandle?

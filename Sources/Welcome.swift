@@ -43,7 +43,7 @@ struct Welcome: View {
                     "Your voice is turned into text on this Mac, and I listen only after you call me.")
                 buttons("I’ll type instead", { me.nextStep() }, Tour.refused ? "Open Settings" : "Allow", listen)
             case .go:
-                talk("Try me", Tour.canHear ? "Press Control and Space, then say “Open my Downloads.” Press them again when you’re done talking." :
+                talk("Try me", Tour.canHear ? "Press \(me.keys.spoken), then say “Open my Downloads.” Press them again when you’re done talking." :
                     "Click my face in the menu bar and type “Open my Downloads.”")
                 buttons(nil, {}, "Finish") { me.endTour() }
             }

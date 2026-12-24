@@ -2,8 +2,9 @@ import SwiftUI
 
 /// Asks GitHub for the newest version number, about once a day. Nothing about the user is sent, and nothing is installed.
 @MainActor @Observable final class Updates {
-    static let page = URL(string: "https://github.com/0xAdityaSingh/fen/releases/latest")!
-    nonisolated private static let api = URL(string: "https://api.github.com/repos/0xAdityaSingh/fen/releases/latest")!
+    nonisolated private static let home = "0xAdityaSingh/fen/releases/latest"
+    static let page = URL(string: "https://github.com/" + home)!
+    nonisolated private static let api = URL(string: "https://api.github.com/repos/" + home)!
     static let mine = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
 
     private(set) var latest = UserDefaults.standard.string(forKey: "latest")

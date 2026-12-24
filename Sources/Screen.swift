@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import NaturalLanguage
 import ScreenCaptureKit
 
 /// Sees and uses other apps through macOS Accessibility, plus pictures of a window when words aren't enough.
@@ -212,7 +213,7 @@ actor Screen {
             if !now.isEmpty { fields.append((it.label, now)); last = it.frame }
         }
         var open = text(window, "AXTitle")
-        // ponytail: chat apps whose window is only called by the app's name (WhatsApp) show the chat's name above the message box.
+        // ponytail: chat apps whose window is only called by the app's name show the chat's name above the message box.
         // Finds the first wide label up there; leaves it out if there's none.
         if open.isEmpty || Hands.clean(open) == Hands.clean(text(app, "AXTitle")) {
             open = ""
@@ -452,6 +453,24 @@ actor Screen {
             e?.postToPid(pid)
         }
     }
+    /// What the app's menus call a shortcut, such as “Send”. Empty if they don't list it.
+    func meaning(_ combo: String) -> String {
+        let parts = combo.split(separator: "+").map(String.init), app = AXUIElementCreateApplication(pid)
+        guard parts.count > 1, let main = parts.last, let code = Self.codes[main], let bar = element(app, "AXMenuBar") else { return "" }
+        AXUIElementSetMessagingTimeout(app, 0.4)
+        // As Accessibility counts them: 8 means without ⌘.
+        let mods = (parts.contains("shift") ? 1 : 0) + (parts.contains("opt") ? 2 : 0) + (parts.contains("ctrl") ? 4 : 0) + (parts.contains("cmd") ? 0 : 8)
+        let deadline = Date.now.addingTimeInterval(0.6)
+        func find(_ e: AXUIElement, _ depth: Int) -> String? {
+            for c in children(e) where Date.now < deadline {
+                if get(c, "AXMenuItemCmdModifiers") as? Int == mods, (get(c, "AXMenuItemCmdChar") as? String)?.lowercased() == main || get(c, "AXMenuItemCmdVirtualKey") as? Int == Int(code) { return text(c, "AXTitle") }
+                if depth < 4, let found = find(c, depth + 1) { return found }
+            }
+            return nil
+        }
+        return find(bar, 0) ?? ""
+    }
+    func foreign() -> Bool { Guard.foreign(last.joined(separator: "\n")) }
     func paying() -> Bool { Guard.isPaying(last.joined(separator: "\n")) }
     /// Whether the user can see any of this app's window. Browsers stop updating a page that's fully covered.
     func inView() -> Bool {
@@ -491,7 +510,29 @@ extension Guard {
         let a = app.lowercased()
         return isPrivate(app) || ["terminal", "iterm", "warp", "ghostty", "kitty", "alacritty", "wezterm", "hyper", "script editor", "automator", "shortcuts", "system settings"].contains { a == $0 || a.hasPrefix($0 + " ") || a.hasPrefix($0 + "2") }
     }
-    // ponytail: English words only. Apps in other languages need their own list, or a model's judgment, before relying on this.
+    /// The names above are known ones. An app also counts by what it says it is, and by its name on disk, which isn't translated.
+    @MainActor static func isPrivate(_ app: NSRunningApplication) -> Bool { names(app).contains(where: isPrivate) || kind(app).keepsPasswords }
+    @MainActor static func isHandsOff(_ app: NSRunningApplication) -> Bool { isPrivate(app) || names(app).contains(where: isHandsOff) || kind(app).runsCommands }
+    private static func names(_ app: NSRunningApplication) -> [String] { [app.localizedName.map(Hands.clean), app.bundleURL?.deletingPathExtension().lastPathComponent].compactMap { $0 } }
+    @MainActor private static var kinds: [URL: (runsCommands: Bool, keepsPasswords: Bool)] = [:]
+    @MainActor private static func kind(_ app: NSRunningApplication) -> (runsCommands: Bool, keepsPasswords: Bool) {
+        guard let url = app.bundleURL else { return (false, false) }
+        if let known = kinds[url] { return known }
+        kinds[url] = kind(at: url)
+        return kinds[url]!
+    }
+    /// A terminal opens programs as a shell. A password manager fills in sign-ins for other apps, and isn't a browser.
+    static func kind(at url: URL) -> (runsCommands: Bool, keepsPasswords: Bool) {
+        let info = Bundle(url: url)?.infoDictionary ?? [:]
+        let shell = (info["CFBundleDocumentTypes"] as? [[String: Any]] ?? []).contains { t in
+            t["CFBundleTypeRole"] as? String == "Shell" && !Set(t["LSItemContentTypes"] as? [String] ?? []).isDisjoint(with: ["public.unix-executable", "com.apple.terminal.shell-script", "public.shell-script"])
+        }
+        let web = (info["CFBundleURLTypes"] as? [[String: Any]] ?? []).contains { ($0["CFBundleURLSchemes"] as? [String] ?? []).contains("https") }
+        let parts = (try? FileManager.default.contentsOfDirectory(at: url.appending(path: "Contents/PlugIns"), includingPropertiesForKeys: nil)) ?? []
+        let fills = parts.contains { ((Bundle(url: $0)?.infoDictionary?["NSExtension"] as? [String: Any])?["NSExtensionPointIdentifier"] as? String)?.hasPrefix("com.apple.authentication-services-credential-provider") == true }
+        return (shell, fills && !web)
+    }
+    // English words. In other languages, `foreign` lets the model's judgment count.
     private static let serious: Set<String> = [
         "send", "delete", "erase", "buy", "pay", "purchase", "order", "checkout", "submit", "post", "publish", "tweet", "transfer", "withdraw", "donate", "bid",
         "install", "uninstall", "authorize", "grant", "deactivate", "deploy", "merge", "call", "empty", "sign", "confirm", "remove", "reset", "replace",
@@ -520,10 +561,29 @@ extension Guard {
     static func sends(_ label: String) -> Bool {
         !Set(label.lowercased().split { !$0.isLetter }.map(String.init)).isDisjoint(with: ["send", "post", "reply", "submit", "publish", "tweet", "comment", "share", "schedule", "message"])
     }
+    /// The same for a shortcut, going by what the app's own menu calls it. A name ending in … only opens a window, which has a button of its own.
+    static func asksBeforeMenu(_ title: String) -> Bool {
+        !title.isEmpty && !title.hasSuffix("…") && !title.lowercased().hasPrefix("undo") && !title.lowercased().hasPrefix("redo") && asksBeforeClicking(role: "AXMenuItem", label: title)
+    }
+    /// The words above are English. On a page in another language, the model's own warning counts too.
+    static func foreign(_ page: String) -> Bool {
+        let r = NLLanguageRecognizer()
+        r.processString(String(page.prefix(4000)))
+        guard page.count > 30, let best = r.languageHypotheses(withMaximum: 1).first else { return false }
+        return best.key != .english && best.value > 0.6
+    }
+    /// A box whose words go to other people, rather than a search.
+    private static func talks(_ label: String) -> Bool {
+        let words = Set(label.lowercased().split { !$0.isLetter }.map(String.init))
+        return words.isDisjoint(with: ["search", "find", "filter", "subject"]) && words.contains { w in w.hasSuffix("message") || ["reply", "comment", "chat", "post"].contains(w) }
+    }
     static func asksBeforeKey(_ combo: String, focus: (role: String, label: String)?) -> Bool {
         let keys = Set(combo.split(separator: "+").map(String.init)), writing = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(focus?.role ?? "")
         // Return sends from a message box, and presses whatever is selected elsewhere. In a one-line field it searches or goes.
-        if !keys.isDisjoint(with: ["return", "enter"]) { return combo != "shift+return" && (keys.count > 1 || !writing || focus?.role == "AXTextArea") }
+        // Many message boxes are one-line fields too, so go by their name as well.
+        if !keys.isDisjoint(with: ["return", "enter"]) { return combo != "shift+return" && (keys.count > 1 || !writing || focus?.role == "AXTextArea" || talks(focus?.label ?? "")) }
+        // Space presses a button that has been tabbed to.
+        if keys.contains("space"), let focus, focus.role == "AXButton" { return asksBeforeClicking(role: focus.role, label: focus.label) }
         // Deleting text is fine; deleting the selected email or file is not.
         if !keys.isDisjoint(with: ["delete", "forwarddelete"]) { return !writing }
         return false
@@ -549,6 +609,12 @@ extension Guard {
         must(asksBeforeClicking(role: "AXButton", label: "Send", what: "a harmless button"), "asksBeforeClicking(role: 'AXButton', lab") // the real name wins
         must(asksBeforeKey("return", focus: ("AXTextArea", "Message")) && asksBeforeKey("return", focus: nil) && asksBeforeKey("cmd+return", focus: ("AXTextField", "To")) && asksBeforeKey("delete", focus: ("AXRow", "")), "asksBeforeKey('return', focus: ('AXTextA")
         must(!asksBeforeKey("return", focus: ("AXTextField", "Address and search bar")) && !asksBeforeKey("cmd+t", focus: nil) && !asksBeforeKey("delete", focus: ("AXTextArea", "")) && !asksBeforeKey("cmd+v", focus: nil), "!asksBeforeKey('return', focus: ('AXText")
+        for l in ["iMessage", "Message", "Add a comment…", "Write a reply"] { must(asksBeforeKey("return", focus: ("AXTextField", l)), "return in " + l) }
+        for l in ["Search messages", "Subject", "Name", ""] { must(!asksBeforeKey("return", focus: ("AXTextField", l)), "return in " + l) }
+        must(asksBeforeKey("space", focus: ("AXButton", "Send")) && !asksBeforeKey("space", focus: ("AXButton", "Play")) && !asksBeforeKey("space", focus: nil) && !asksBeforeKey("space", focus: ("AXTextArea", "Message")), "space")
+        must(asksBeforeMenu("Send") && asksBeforeMenu("Empty Bin") && !asksBeforeMenu("Empty Bin…") && !asksBeforeMenu("Undo Send") && !asksBeforeMenu("New Tab") && !asksBeforeMenu(""), "menu")
+        must(foreign("Möchten Sie diese Nachricht wirklich an alle Empfänger senden oder lieber löschen?") && !foreign("Do you want to send this message to everyone, or delete it instead?") && !foreign("OK"), "foreign")
+        must(!asksBeforeKey("cmd+z", focus: nil), "undo")
         must(Screen.changed(from: ["[1] button \"A\"", "text: x", "text: y"], to: ["[1] button \"A\"", "text: x", "text: y"]) == "Nothing visible changed.", "Screen.changed(from: ['[1] button 'A''")
         // Black-out lands on the right spot: a box at the top left of a white picture.
         let white = CGContext(data: nil, width: 100, height: 100, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
@@ -558,6 +624,8 @@ extension Guard {
         let long = String(repeating: "word ", count: 200)
         must(Screen.holds("a b", " ") && Screen.holds("Hi\u{A0}you\n", "Hi you") && !Screen.holds("Hi", "you"), "typed text check")
         must(Screen.pieces("Hi\nyou", all: false) == ["H", "i", "\n", "y", "o", "u"] && Screen.pieces(long, all: false).joined() == long && Screen.pieces(long, all: false).count < 90, "typing pieces")
+        let terminal = kind(at: URL(filePath: "/System/Applications/Utilities/Terminal.app")), notes = kind(at: URL(filePath: "/System/Applications/Notes.app"))
+        must(terminal.runsCommands && !terminal.keepsPasswords && !notes.runsCommands && !notes.keepsPasswords, "kinds of apps")
         must(normal("Shift + Command+Z") == "cmd+shift+z", "normal('Shift + Command+Z') == 'cmd+shif")
         must(isPrivate("1Password 8") && isPrivate("Ledger Wallet") && isHandsOff("iTerm2") && isHandsOff("Terminal") && isHandsOff("System Settings") && !isHandsOff("Mail"), "isPrivate('1Password 8') && isPrivate('L")
     }
@@ -587,15 +655,16 @@ extension Guard {
             ["name": name, "description": about, "inputSchema": ["type": "object", "properties": props, "required": required] as [String: Any]]
         }
         let n: [String: Any] = ["type": "integer", "description": "Item number from the latest look"]
+        let lasting: [String: Any] = ["type": "boolean", "description": "true if this sends something to someone, spends money, deletes, or can't be undone"]
         return [
             tool("look", "See the window the user is looking at, as text with numbered items you can use. Short text comes with its place, as across,down from the top left: use it to work out rows and columns. Set picture to true only when the words aren't enough: images, charts, layout, or an app that describes little.",
                  ["app": ["type": "string", "description": "Another running app to look at instead"], "all": ["type": "boolean", "description": "Read long text in full, for summarizing or searching a page"],
                   "picture": ["type": "boolean"], "picture_of": ["type": "integer", "description": "Picture of just this item from the previous look, which is cheaper and sharper"]]),
-            tool("click", "Click an item. Returns what changed in the window.", ["item": n, "what": ["type": "string", "description": "If the item has no name: what it is and does, honestly, such as send icon"]], ["item"]),
-            tool("click_at", "Click a point in the latest picture, in its pixels. Only for things without a number.", ["x": ["type": "number"], "y": ["type": "number"], "what": ["type": "string", "description": "What it is and does, honestly, such as send icon"]], ["x", "y", "what"]),
+            tool("click", "Click an item. Returns what changed in the window.", ["item": n, "what": ["type": "string", "description": "If the item has no name: what it is and does, honestly, such as send icon"], "lasting": lasting], ["item"]),
+            tool("click_at", "Click a point in the latest picture, in its pixels. Only for things without a number.", ["x": ["type": "number"], "y": ["type": "number"], "what": ["type": "string", "description": "What it is and does, honestly, such as send icon"], "lasting": lasting], ["x", "y", "what"]),
             tool("type", "Type text into an item, or into the focused field if item is left out. replace swaps out what is there. This never presses Return.",
                  ["text": ["type": "string"], "item": n, "replace": ["type": "boolean"]], ["text"]),
-            tool("press", "Press a key or shortcut in the app, such as return, tab, escape, down, cmd+f.", ["keys": ["type": "string"]], ["keys"]),
+            tool("press", "Press a key or shortcut in the app, such as return, tab, escape, down, cmd+f.", ["keys": ["type": "string"], "lasting": lasting], ["keys"]),
             tool("scroll", "Scroll the window or an item, about a page at a time. For something far down a long list, use times, up to 10, or better, the page's own search.", ["direction": ["type": "string", "enum": ["up", "down"]], "item": n, "times": ["type": "integer"]], ["direction"]),
         ]
     }()
@@ -639,7 +708,7 @@ extension Guard {
             return out
         }
         guard let app = current, !app.isTerminated else { throw Screen.Problem(message: "Look first.") }
-        guard !Guard.isHandsOff(name(app)) else { throw Screen.Problem(message: "\(name(app)) can be read but not controlled.") }
+        guard !Guard.isHandsOff(app) else { throw Screen.Problem(message: "\(name(app)) can be read but not controlled.") }
         guide.ghost(true)
         defer { guide.outline(nil) } // however this ends, the box goes with it
         let n = (args["item"] as? NSNumber)?.intValue
@@ -652,8 +721,8 @@ extension Guard {
             }
             let what = String((args["what"] as? String ?? "").prefix(60))
             let label = it.label.isEmpty ? (what.isEmpty ? "something without a name" : what) : "“\(Self.clean(it.label))”"
-            let place = await screen.place(it)
-            if Guard.asksBeforeClicking(role: it.role, label: it.label, what: what, paying: await screen.paying()) {
+            let place = await screen.place(it), warned = await warned(args)
+            if Guard.asksBeforeClicking(role: it.role, label: it.label, what: what, paying: await screen.paying()) || warned {
                 if let place, place.visible { guide.outline(place.box.width > 0 ? place.box : place.box.insetBy(dx: -14, dy: -14)) }
                 defer { guide.outline(nil) }
                 try await confirm("Click \(label)?", await about(app, sending: Guard.sends(it.label.isEmpty ? what : it.label)))
@@ -678,8 +747,9 @@ extension Guard {
         case "press":
             let keys = Guard.normal(args["keys"] as? String ?? "")
             let focus = await screen.focused()
-            if Guard.asksBeforeKey(keys, focus: focus.map { ($0.role, $0.label) }) {
-                try await confirm("Press \(keys)?", await about(app, sending: keys.contains("return") || keys.contains("enter")))
+            let means = await screen.meaning(keys), warned = await warned(args)
+            if Guard.asksBeforeKey(keys, focus: focus.map { ($0.role, $0.label) }) || Guard.asksBeforeMenu(means) || warned {
+                try await confirm(means.isEmpty ? "Press \(keys)?" : "Press \(keys), for “\(Self.clean(means))”?", await about(app, sending: keys.contains("return") || keys.contains("enter")))
             }
             try await waitUntilSeen(app)
             step("Pressing \(keys)")
@@ -697,6 +767,7 @@ extension Guard {
         // Show the result straight away, which saves a round trip.
         return try await see(app, changes: true)
     }
+    private func warned(_ args: [String: Any]) async -> Bool { args["lasting"] as? Bool == true ? await screen.foreign() : false }
     /// If the user has gone to another window, wait for them to come back rather than pulling them away. An app they haven't had in view yet is brought forward.
     private func waitUntilSeen(_ app: NSRunningApplication) async throws {
         if await !screen.inView(), !watched.contains(app.processIdentifier) {
@@ -737,7 +808,7 @@ extension Guard {
             app = running.first { $0.localizedName?.lowercased() == wanted } ?? running.first { $0.localizedName?.lowercased().contains(wanted) == true }
         }
         guard let app else { throw Screen.Problem(message: "That app isn’t open.") }
-        guard !Guard.isPrivate(name(app)), !hiddenApps().contains(app.bundleIdentifier ?? "") else { throw Screen.Problem(message: "\(name(app)) is off limits. Tell the user you can’t look at it.") }
+        guard !Guard.isPrivate(app), !hiddenApps().contains(app.bundleIdentifier ?? "") else { throw Screen.Problem(message: "\(name(app)) is off limits. Tell the user you can’t look at it.") }
         return app
     }
     private func confirm(_ title: String, _ detail: String) async throws {

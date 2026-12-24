@@ -90,6 +90,7 @@ The first build makes a signing certificate that only your Mac uses, so macOS re
 | To | Do this |
 |---|---|
 | Start or stop talking | <kbd>Control</kbd> <kbd>Space</kbd>, or click Fen |
+| Use other keys to talk | Click **⌃ Space to talk** at the bottom of Fen's menu |
 | Type instead | Click Fen in the menu bar |
 | Stop what it's doing | <kbd>Esc</kbd> twice |
 | Move it | Drag it |

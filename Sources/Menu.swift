@@ -57,7 +57,7 @@ struct MenuPanel: View {
                     .foregroundStyle(Color(nsColor: .windowBackgroundColor)).padding(.horizontal, 12).frame(height: 28)
                     .background(.primary.opacity(0.88), in: .rect(cornerRadius: 8, style: .continuous)).contentShape(.rect)
             }
-            .buttonStyle(.plain).help("⌃ Space")
+            .buttonStyle(.plain).help(me.keys.rawValue)
         }
         .padding(.horizontal, 2)
         Spacer(minLength: 0)
@@ -91,9 +91,14 @@ struct MenuPanel: View {
         }
         Spacer(minLength: 0)
         HStack {
+            Menu {
+                Picker("Keys", selection: $me.keys) { ForEach(Keys.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.inline).labelsHidden()
+            } label: { HStack(spacing: 4) { Text("\(me.keys.rawValue) to talk"); Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)) }.contentShape(.rect) }
+            .menuStyle(.button).buttonStyle(.plain).foregroundStyle(.secondary).fixedSize().help("Choose the keys that call \(me.look.displayName)")
             if let v = me.updates.fresh {
+                Spacer()
                 Button { NSWorkspace.shared.open(Updates.page); dismiss() } label: { Label("Get Fen \(v)", systemImage: "arrow.down.circle.fill").foregroundStyle(me.look.color).contentShape(.rect) }.buttonStyle(.plain)
-            } else { Text("⌃ Space to talk").foregroundStyle(.tertiary) }
+            }
             Spacer()
             Button { NSApp.terminate(nil) } label: { Text("Quit").padding(.horizontal, 8).frame(height: 24).contentShape(.rect) }
                 .buttonStyle(.plain).foregroundStyle(.secondary).keyboardShortcut("q").padding(.trailing, -8)
@@ -172,7 +177,7 @@ struct MenuPanel: View {
     private func service(_ p: Provider) -> some View {
         let all = me.brains.models[p] ?? [], pick = me.brains.pick(p)
         // Long lists show the chosen one and a few more; the rest are a page away.
-        let short = all.count <= 5 ? all : Array(((pick.map { [$0] } ?? []) + all.filter { $0 != pick }).prefix(3))
+        let short = all.count <= 5 ? all : Array(((pick.map { [$0] } ?? []) + all.filter { $0 != pick }).prefix(4))
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Tile(p, size: 18)
@@ -243,7 +248,7 @@ struct MenuPanel: View {
             permission("Look at pictures", "For images, charts and designs", canPicture) { CGRequestScreenCaptureAccess() }
         }
         if let app = me.front, let id = app.bundleIdentifier, let name = app.localizedName {
-            let blocked = Guard.isPrivate(name)
+            let blocked = Guard.isPrivate(app)
             Card {
                 Switch("May look at \(name)", icon: "eye", isOn: .init(get: { !blocked && !me.hiddenApps.contains(id) },
                                                                       set: { if $0 { me.hiddenApps.remove(id) } else { me.hiddenApps.insert(id) } })).disabled(blocked)
@@ -421,7 +426,7 @@ private struct ModelRow: View {
             HStack(spacing: 8) {
                 Text(me.brains.title(model, provider)).font(.system(size: 13, weight: on ? .medium : .regular)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 8)
-                Text(hint).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+                Text(hint).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(me.look.color).opacity(on ? 1 : 0)
             }
             .padding(.horizontal, 12).frame(height: 34).background(.primary.opacity(on ? 0.045 : 0)).contentShape(.rect)
@@ -430,7 +435,7 @@ private struct ModelRow: View {
     }
     private var hint: String {
         switch provider {
-        case .claude: ["sonnet": "Balanced", "opus": "Most capable", "haiku": "Fastest"][model] ?? ""
+        case .claude: me.brains.notes[model] ?? ""
         case .openrouter: model.split(separator: "/").first.map(String.init) ?? ""
         default: ""
         }
