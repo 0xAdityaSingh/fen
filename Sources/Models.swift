@@ -1,0 +1,449 @@
+import AppKit
+import Security
+import SwiftUI
+
+// MARK: - Connections
+
+enum Provider: String, CaseIterable, Identifiable {
+    case claude, chatgpt, openai, gemini, openrouter, ollama
+    var id: String { rawValue }
+    var name: String { switch self { case .claude: "Claude"; case .chatgpt: "ChatGPT"; case .openai: "OpenAI API"; case .gemini: "Gemini"; case .openrouter: "OpenRouter"; case .ollama: "Ollama" } }
+    /// Who bills, or where it runs.
+    var about: String {
+        switch self { case .claude: "Your Claude plan"; case .chatgpt: "Your ChatGPT plan"; case .openai: "API key, pay as you go"; case .gemini: "API key from Google"; case .openrouter: "One key, many models"; case .ollama: "Runs on this Mac" }
+    }
+    var icon: String { switch self { case .claude: "asterisk"; case .chatgpt: "bubble.left.and.bubble.right.fill"; case .openai: "key.fill"; case .gemini: "sparkle"; case .openrouter: "arrow.triangle.branch"; case .ollama: "desktopcomputer" } }
+    var tint: Color { switch self { case .claude: Color(0xD0704F); case .chatgpt: Color(0x10967A); case .openai: Color(0x3C3F45); case .gemini: Color(0x3B7DED); case .openrouter: Color(0x6B62E0); case .ollama: Color(0x7A828E) } }
+    var needsKey: Bool { [.openai, .gemini, .openrouter].contains(self) }
+    var base: String {
+        switch self {
+        case .claude, .chatgpt: ""
+        case .openai: "https://api.openai.com/v1"
+        case .gemini: "https://generativelanguage.googleapis.com/v1beta/openai"
+        case .openrouter: "https://openrouter.ai/api/v1"
+        case .ollama: "http://127.0.0.1:11434/v1"
+        }
+    }
+    var site: URL {
+        let page = switch self {
+        case .claude: "https://claude.com/product/claude-code"
+        case .chatgpt: "https://developers.openai.com/codex/cli"
+        case .openai: "https://platform.openai.com/api-keys"
+        case .gemini: "https://aistudio.google.com/apikey"
+        case .openrouter: "https://openrouter.ai/settings/keys"
+        case .ollama: "https://ollama.com/search?c=tools"
+        }
+        return URL(string: page)!
+    }
+}
+
+/// API keys live in the login Keychain and nowhere else.
+enum Vault {
+    private static func query(_ p: Provider) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "Dot", kSecAttrAccount as String: p.rawValue]
+    }
+    static func read(_ p: Provider) -> String? {
+        var out: CFTypeRef?
+        let q = query(p).merging([kSecReturnData as String: true]) { $1 }
+        return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess ? (out as? Data).flatMap { String(data: $0, encoding: .utf8) } : nil
+    }
+    static func save(_ key: String, for p: Provider) -> Bool {
+        SecItemDelete(query(p) as CFDictionary)
+        return SecItemAdd(query(p).merging([kSecValueData as String: Data(key.utf8), kSecAttrLabel as String: "Fen – \(p.name) API key"]) { $1 } as CFDictionary, nil) == errSecSuccess
+    }
+    static func delete(_ p: Provider) { SecItemDelete(query(p) as CFDictionary) }
+}
+
+/// Which services the user has connected, and which model Fen thinks with.
+@MainActor @Observable final class Connections {
+    private(set) var connected: Set<Provider> = []
+    private(set) var models: [Provider: [String]] = [:]
+    private(set) var provider: Provider
+    private(set) var picks: [String: String]
+    private(set) var names: [String: String]    // what ChatGPT calls its models
+    let chatgpt = ChatGPT()
+    @ObservationIgnored var onChange: () -> Void = {}
+
+    static let claudeModels = ["sonnet", "opus", "haiku"]
+
+    init() {
+        let d = UserDefaults.standard
+        provider = d.string(forKey: "provider").flatMap(Provider.init) ?? .claude
+        picks = d.dictionary(forKey: "models") as? [String: String] ?? [:]
+        names = d.dictionary(forKey: "names") as? [String: String] ?? [:]
+        // Remembered so the menu needn't open the Keychain just to draw itself.
+        connected = Set((d.stringArray(forKey: "connected") ?? []).compactMap(Provider.init))
+        models[.claude] = Self.claudeModels
+    }
+    var model: String? { pick(provider) }
+    func pick(_ p: Provider) -> String? { picks[p.rawValue] ?? (p == .claude ? "sonnet" : nil) }
+    var summary: String { connected.contains(provider) ? model.map { title($0, provider) } ?? "Choose a model" : "Not connected" }
+    func title(_ model: String, _ p: Provider) -> String {
+        switch p { case .claude: "Claude \(model.capitalized)"; case .chatgpt: names[model] ?? Self.pretty(model); default: Self.pretty(model) }
+    }
+    /// "google/gemini-3.1-flash-lite" → "Gemini 3.1 Flash Lite"
+    nonisolated static func pretty(_ id: String) -> String {
+        let words = (id.split(separator: "/").last ?? "").split(whereSeparator: { "-:_".contains($0) }).map { $0.first?.isLetter == true && $0.count > 2 ? $0.prefix(1).uppercased() + $0.dropFirst() : String($0) }
+        let s = words.joined(separator: " ")
+        return s.hasPrefix("Gpt ") ? "GPT-" + s.dropFirst(4) : s
+    }
+    func use(_ p: Provider, _ model: String) {
+        guard provider != p || picks[p.rawValue] != model else { return }
+        provider = p
+        picks[p.rawValue] = model
+        save()
+        onChange()
+    }
+    private func save() {
+        let d = UserDefaults.standard
+        d.set(provider.rawValue, forKey: "provider")
+        d.set(picks, forKey: "models")
+        d.set(connected.filter { $0.needsKey || $0 == .chatgpt }.map(\.rawValue), forKey: "connected")
+        d.set(names, forKey: "names")
+    }
+    private func mark(_ p: Provider, _ on: Bool) {
+        if on { connected.insert(p) } else { connected.remove(p) }
+        save()
+    }
+
+    /// Checks the ones that need no key.
+    func refresh() async {
+        async let claude = Self.claudeSignedIn(), local = try? Self.list(.ollama, key: nil)
+        mark(.claude, await claude)
+        let found = await local
+        models[.ollama] = found ?? []
+        mark(.ollama, found?.isEmpty == false)
+        // Only ever on because the user chose it; off again if they signed out of Codex.
+        if connected.contains(.chatgpt), await !ChatGPT.ready() { mark(.chatgpt, false) }
+    }
+    private nonisolated static func claudeSignedIn() async -> Bool {
+        guard let path = Claude.path else { return false }
+        let r = await Shell.run(path, ["auth", "status"], seconds: 15)
+        return ((try? JSONSerialization.jsonObject(with: Data(r.output.utf8))) as? [String: Any])?["loggedIn"] as? Bool == true
+    }
+    /// Signing in happens in the browser, and opening that closes the menu, so it's run from here and Fen reports back.
+    private(set) var signingIn = false
+    private(set) var signInProblem = ""
+    @ObservationIgnored private var signInTask: Task<Void, Never>?
+    @ObservationIgnored var say: (String) -> Void = { _ in }
+    func signInToChatGPT() {
+        signInTask?.cancel()
+        signingIn = true
+        signInProblem = ""
+        signInTask = Task {
+            do {
+                try await connectChatGPT()
+                guard !Task.isCancelled else { return }
+                say("ChatGPT is connected. I’m using \(summary) now.")
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
+                signInProblem = (error as? Claude.Failure)?.message ?? "Sign-in didn’t work"
+                say(signInProblem)
+            }
+            signingIn = false
+        }
+    }
+    func cancelSignIn() { signInTask?.cancel(); signingIn = false }
+
+    func connectChatGPT() async throws {
+        try await chatgpt.signIn()
+        try await loadChatGPT()
+        guard let first = models[.chatgpt]?.first else { throw Claude.Failure(message: "Your ChatGPT plan has no models Fen can use") }
+        mark(.chatgpt, true)
+        use(.chatgpt, pick(.chatgpt).flatMap { models[.chatgpt]?.contains($0) == true ? $0 : nil } ?? first)
+    }
+    private func loadChatGPT() async throws {
+        let all = try await chatgpt.models()
+        for m in all { names[m.id] = m.name }
+        models[.chatgpt] = all.map(\.id)
+        save()
+    }
+    /// The key is tried before it's kept.
+    func connect(_ p: Provider, key: String) async throws {
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, !key.contains(where: \.isWhitespace) else { throw Claude.Failure(message: "That doesn’t look like a key") }
+        // OpenRouter lists its models to anyone, so ask it about the key itself.
+        if p == .openrouter { _ = try await API.get(p.base + "/key", key: key, name: p.name) }
+        let found = try await Self.list(p, key: key)
+        guard Vault.save(key, for: p) else { throw Claude.Failure(message: "The Keychain wouldn’t save that key") }
+        models[p] = found
+        mark(p, true)
+        if picks[p.rawValue].map(found.contains) != true, let first = found.first(where: Self.everyday) ?? found.first { use(p, first) } else if let m = picks[p.rawValue] { use(p, m) }
+    }
+    func disconnect(_ p: Provider) {
+        if p.needsKey { Vault.delete(p) }
+        if p == .chatgpt { chatgpt.stop() }
+        models[p] = nil
+        picks[p.rawValue] = nil
+        if provider == p { provider = .claude }
+        mark(p, false)
+        onChange()
+    }
+    func load(_ p: Provider) async throws {
+        guard p != .claude, connected.contains(p) else { return }
+        if p == .chatgpt { return try await loadChatGPT() }
+        models[p] = try await Self.list(p, key: p.needsKey ? Vault.read(p) : nil)
+    }
+    /// A sensible first pick; the user can change it.
+    private static func everyday(_ m: String) -> Bool { !["pro", "nano", "lite", "preview", "exp", "mini"].contains { m.lowercased().contains($0) } }
+
+    nonisolated static func list(_ p: Provider, key: String?) async throws -> [String] {
+        let json = try await API.get(p.base + "/models", key: key, name: p.name)
+        return sift(json["data"] as? [[String: Any]] ?? [], p)
+    }
+    /// Only models that chat and use tools, newest first.
+    nonisolated static func sift(_ all: [[String: Any]], _ p: Provider) -> [String] {
+        let other = ["audio", "realtime", "image", "transcribe", "tts", "embed", "moderation", "instruct", "search", "live", "veo", "imagen", "aqa", "robotics", "sora", "whisper", "deep-research"]
+        let kept = all.filter { m in
+            guard let id = (m["id"] as? String)?.lowercased() else { return false }
+            switch p {
+            case .openai: return (id.hasPrefix("gpt-") || id.hasPrefix("chatgpt-") || (id.hasPrefix("o") && id.dropFirst().first?.isNumber == true)) && !other.contains(where: id.contains)
+            case .gemini: return id.contains("gemini") && !other.contains(where: id.contains)
+            case .openrouter: return (m["supported_parameters"] as? [String])?.contains("tools") == true
+            default: return !id.contains("embed")
+            }
+        }
+        return kept.enumerated().sorted { a, b in
+            let x = (a.element["created"] as? NSNumber)?.doubleValue ?? 0, y = (b.element["created"] as? NSNumber)?.doubleValue ?? 0
+            return x == y ? a.offset < b.offset : x > y
+        }.compactMap { ($0.element["id"] as? String).map { $0.hasPrefix("models/") ? String($0.dropFirst(7)) : $0 } }
+    }
+}
+
+// MARK: - Talking to a service
+
+/// Plain HTTPS. A key goes only to the service it belongs to: redirects are refused.
+enum API {
+    private final class Stay: NSObject, URLSessionTaskDelegate {
+        func urlSession(_: URLSession, task: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse, newRequest _: URLRequest) async -> URLRequest? { nil }
+    }
+    private static let session: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 180
+        return URLSession(configuration: c, delegate: Stay(), delegateQueue: nil)
+    }()
+    static func get(_ url: String, key: String?, name: String) async throws -> [String: Any] { try await send(URLRequest(url: URL(string: url)!, timeoutInterval: 20), key: key, name: name) }
+    static func post(_ url: String, _ body: [String: Any], key: String?, name: String) async throws -> [String: Any] {
+        var r = URLRequest(url: URL(string: url)!)
+        r.httpMethod = "POST"
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return try await send(r, key: key, name: name)
+    }
+    private static func send(_ request: URLRequest, key: String?, name: String) async throws -> [String: Any] {
+        var r = request
+        if let key { r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+        let data: Data, response: URLResponse
+        do { (data, response) = try await session.data(for: r) } catch is CancellationError { throw CancellationError() } catch {
+            try Task.checkCancellation()
+            throw Claude.Failure(message: r.url?.host() == "127.0.0.1" ? "\(name) isn’t running" : "Couldn’t reach \(name). Check your connection")
+        }
+        let raw = try? JSONSerialization.jsonObject(with: data)
+        // Gemini wraps some errors in a list.
+        let json = raw as? [String: Any] ?? (raw as? [[String: Any]])?.first
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else {
+            var why = ((json?["error"] as? [String: Any])?["message"] as? String ?? json?["error"] as? String ?? "").prefix(160).description
+            if let key { why = why.replacingOccurrences(of: key, with: "…") }
+            let message = switch code {
+            case 401, 403: "\(name) didn’t accept the key"
+            case 402: "Your \(name) account is out of credit"
+            case 429: "\(name) says you’ve reached a limit. \(why)"
+            default: why.isEmpty ? "\(name) had a problem (\(code))" : "\(name): \(why)"
+            }
+            throw Claude.Failure(message: message)
+        }
+        guard let json else { throw Claude.Failure(message: "\(name) sent something I couldn’t read") }
+        return json
+    }
+}
+
+// MARK: - Fen's own agent, for every service but Claude
+
+/// What has been said so far, in the service's own format.
+@MainActor final class Memory { var items: [[String: Any]] = [] }
+
+/// The same tools and the same rules as with Claude, over the two formats everyone else speaks.
+@MainActor struct Agent {
+    let provider: Provider, model: String, name: String
+    let memory: Memory
+    let onStep: (String) -> Void
+    let approve: (_ title: String, _ detail: String) async -> Bool
+    let hands: Hands
+    var base: String? = nil // for tests
+    var key: String? = nil
+
+    var instructions: String { Claude.brief(name) + "\nYou have no web search. If the user needs one, open a search page in their browser." }
+
+    /// OpenAI's newer models use tools properly only through Responses; the others speak Chat Completions.
+    private var responses: Bool { provider == .openai }
+
+    static let tools: [(name: String, about: String, schema: [String: Any])] = {
+        func object(_ p: [String: String], _ need: [String]) -> [String: Any] {
+            ["type": "object", "properties": p.mapValues { ["type": "string", "description": $0] }, "required": need]
+        }
+        return [
+            ("run_command", "Run one zsh command on the user's Mac and get its output.", object(["command": "The command, with full paths", "description": "What it does, in a few plain words"], ["command", "description"])),
+            ("read_file", "Read a text file.", object(["path": "Full path"], ["path"])),
+            ("write_file", "Create a text file, or replace all of one.", object(["path": "Full path", "content": "The whole text"], ["path", "content"])),
+            ("edit_file", "Replace one exact piece of text in a file.", object(["path": "Full path", "old": "Text to find; must appear once", "new": "Text to put there"], ["path", "old", "new"])),
+        ] + Hands.tools.map { ($0["name"] as! String, $0["description"] as! String, $0["inputSchema"] as! [String: Any]) }
+    }()
+
+    func run(_ text: String) async throws -> String {
+        let key = key ?? (provider.needsKey ? Vault.read(provider) : nil)
+        if provider.needsKey, key == nil { throw Claude.Failure(message: "Connect \(provider.name) again in my menu") }
+        // Kept only once a step is complete, so an interrupted one never leaves a tool call without its answer.
+        var items = memory.items + [user("(\(await hands.whereabouts()))\n\n" + text)]
+        for _ in 0..<40 {
+            try Task.checkCancellation()
+            let (new, calls, said) = try parse(try await API.post((base ?? provider.base) + (responses ? "/responses" : "/chat/completions"), body(Self.slim(items)), key: key, name: provider.name))
+            try Task.checkCancellation()
+            items += new
+            if calls.isEmpty {
+                memory.items = items
+                return said.isEmpty ? "Done" : said
+            }
+            var pictures: [String] = []
+            for call in calls {
+                let out = await use(call.name, call.args)
+                try Task.checkCancellation()
+                items.append(responses ? ["type": "function_call_output", "call_id": call.id, "output": out.text] : ["role": "tool", "tool_call_id": call.id, "content": out.text])
+                pictures += out.pictures
+            }
+            if !pictures.isEmpty { items.append(user("The picture you asked for:", pictures)) }
+            memory.items = items
+        }
+        throw Claude.Failure(message: "That took too many steps, so I stopped")
+    }
+
+    // MARK: Formats
+
+    private func user(_ text: String, _ pictures: [String] = []) -> [String: Any] {
+        if pictures.isEmpty { return ["role": "user", "content": text] }
+        let urls = pictures.map { "data:image/jpeg;base64," + $0 }
+        return ["role": "user", "content": responses
+            ? [["type": "input_text", "text": text]] + urls.map { ["type": "input_image", "image_url": $0] as [String: Any] }
+            : [["type": "text", "text": text]] + urls.map { ["type": "image_url", "image_url": ["url": $0]] as [String: Any] }]
+    }
+    private func body(_ items: [[String: Any]]) -> [String: Any] {
+        let brief = instructions
+        if responses {
+            // Nothing is stored on their side, so its private reasoning travels back and forth, encrypted.
+            return ["model": model, "instructions": brief, "input": items, "store": false, "include": ["reasoning.encrypted_content"],
+                    "tools": Self.tools.map { ["type": "function", "name": $0.name, "description": $0.about, "parameters": $0.schema, "strict": false] as [String: Any] }]
+        }
+        return ["model": model, "messages": [["role": "system", "content": brief]] + items,
+                "tools": Self.tools.map { ["type": "function", "function": ["name": $0.name, "description": $0.about, "parameters": $0.schema] as [String: Any]] as [String: Any] }]
+    }
+    private func parse(_ json: [String: Any]) throws -> (items: [[String: Any]], calls: [(id: String, name: String, args: [String: Any])], said: String) {
+        func args(_ raw: Any?) -> [String: Any] {
+            raw as? [String: Any] ?? (raw as? String).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
+        }
+        if responses {
+            guard let out = json["output"] as? [[String: Any]] else { throw Claude.Failure(message: "\(provider.name) sent an empty answer") }
+            let calls = out.filter { $0["type"] as? String == "function_call" }.map { ($0["call_id"] as? String ?? "", $0["name"] as? String ?? "", args($0["arguments"])) }
+            let said = out.filter { $0["type"] as? String == "message" }.flatMap { $0["content"] as? [[String: Any]] ?? [] }.compactMap { ($0["text"] ?? $0["refusal"]) as? String }
+            return (out, calls, said.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        guard let message = (json["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any] else { throw Claude.Failure(message: "\(provider.name) sent an empty answer") }
+        let calls = (message["tool_calls"] as? [[String: Any]] ?? []).map { c in
+            let f = c["function"] as? [String: Any] ?? [:]
+            return (c["id"] as? String ?? "", f["name"] as? String ?? "", args(f["arguments"]))
+        }
+        // Sent back untouched: some services tuck things in here that they need to see again.
+        return ([message], calls, (message["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+    /// Old screens cost the most and matter the least: keep the latest picture, and only the start of long older results.
+    static func slim(_ items: [[String: Any]]) -> [[String: Any]] {
+        let lastPicture = items.lastIndex { $0["content"] is [[String: Any]] && $0["role"] as? String == "user" }
+        return items.enumerated().map { i, item in
+            var item = item
+            if i != lastPicture, item["role"] as? String == "user", item["content"] is [[String: Any]] { item["content"] = "(an older picture, removed)" }
+            guard i < items.count - 8 else { return item }
+            for k in ["content", "output"] where item["role"] as? String == "tool" || item["type"] as? String == "function_call_output" {
+                if let s = item[k] as? String, s.count > 700 { item[k] = s.prefix(700) + "… (shortened)" }
+            }
+            return item
+        }
+    }
+
+    // MARK: Tools
+
+    func use(_ tool: String, _ args: [String: Any]) async -> (text: String, pictures: [String]) {
+        if Hands.tools.contains(where: { $0["name"] as? String == tool }) {
+            let parts = await hands.call(tool, args)["content"] as? [[String: Any]] ?? []
+            return (parts.compactMap { $0["text"] as? String }.joined(separator: "\n"), parts.compactMap { $0["data"] as? String })
+        }
+        let path = ((args["path"] as? String ?? "") as NSString).expandingTildeInPath, command = args["command"] as? String ?? ""
+        let known = ["run_command": "Bash", "read_file": "Read", "write_file": "Write", "edit_file": "Edit"]
+        guard let kind = known[tool] else { return ("There's no tool called \(tool).", []) }
+        guard !(kind == "Bash" ? command : path).isEmpty else { return ("Something is missing from that call.", []) }
+        // Same names and the same rules as Claude's own tools.
+        var input: [String: Any] = kind == "Bash" ? ["command": command, "description": args["description"] ?? "Run a command"] : ["file_path": path]
+        if let c = args["content"] as? String { input["content"] = c }
+        if let o = args["old"] as? String, let n = args["new"] as? String { input["old_string"] = o; input["new_string"] = n }
+        let title = Claude.title(kind, input)
+        switch Guard.verdict(kind, input) {
+        case .never: return ("Not allowed: admin commands, passwords and keys are off limits.", [])
+        case .ask: guard await approve(title, Claude.detail(input)) else { return ("The user said no. Stop, and don't try another way.", []) }
+        case .allow: break
+        }
+        guard !Task.isCancelled else { return ("Stopped.", []) }
+        onStep(title)
+        do {
+            switch kind {
+            case "Bash":
+                let r = await Shell.run("/bin/zsh", ["-f", "-c", command], seconds: 60)
+                return ((r.output.isEmpty ? "(no output)" : r.output) + (r.code == 0 ? "" : "\n(exit code \(r.code))"), [])
+            case "Read":
+                let s = try String(contentsOfFile: path, encoding: .utf8)
+                return (s.count > 30000 ? s.prefix(30000) + "… (cut)" : s, [])
+            case "Write":
+                try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+                try (args["content"] as? String ?? "").write(toFile: path, atomically: true, encoding: .utf8)
+                return ("Saved.", [])
+            default:
+                guard let old = args["old"] as? String, let new = args["new"] as? String, !old.isEmpty else { return ("Say what to replace.", []) }
+                let s = try String(contentsOfFile: path, encoding: .utf8)
+                guard s.components(separatedBy: old).count == 2 else { return ("That text must appear exactly once.", []) }
+                try s.replacingOccurrences(of: old, with: new).write(toFile: path, atomically: true, encoding: .utf8)
+                return ("Changed.", [])
+            }
+        } catch { return ("That didn't work: \(error.localizedDescription)", []) }
+    }
+}
+
+/// Runs one program with a time limit. Fen's own settings and keys aren't passed on.
+enum Shell {
+    static func environment(beside path: String = "") -> [String: String] {
+        // Some programs need the one installed next to them, such as node.
+        let own = path.isEmpty ? "" : (path as NSString).deletingLastPathComponent + ":"
+        return ["HOME": NSHomeDirectory(), "USER": NSUserName(), "LANG": "en_US.UTF-8", "TMPDIR": NSTemporaryDirectory(), "PATH": own + "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"]
+    }
+    static func run(_ path: String, _ args: [String], seconds: Double, errors: Bool = true) async -> (output: String, code: Int32) {
+        let p = Process(), pipe = Pipe()
+        p.executableURL = URL(filePath: path)
+        p.arguments = args
+        p.environment = environment(beside: path)
+        let home = URL.applicationSupportDirectory.appending(path: "Dot")
+        try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        p.currentDirectoryURL = home
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = pipe
+        p.standardError = errors ? pipe : FileHandle.nullDevice
+        // Told by the system when it ends. waitUntilExit can wait forever when called from another thread than run().
+        let (ended, end) = AsyncStream<Void>.makeStream()
+        p.terminationHandler = { _ in end.finish() }
+        return await withTaskCancellationHandler {
+            do { try p.run() } catch { return ("It couldn't be started.", 127) }
+            let limit = Task { try await Task.sleep(for: .seconds(seconds)); p.terminate() }
+            let data = await Task.detached { pipe.fileHandleForReading.readDataToEndOfFile() }.value
+            for await _ in ended {}
+            while p.isRunning { usleep(1000) } // the handler can fire a moment before the status is ready
+            limit.cancel()
+            let s = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return (s.count > 12000 ? s.prefix(12000) + "… (cut)" : s, p.terminationStatus)
+        } onCancel: { if p.isRunning { p.terminate() } }
+    }
+}

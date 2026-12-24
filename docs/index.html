@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fen, a little helper for your Mac</title>
+<meta name="description" content="Say what you want. Fen takes the mouse, clicks, types and gets it done on your Mac, and asks before anything that matters.">
+<meta property="og:title" content="Meet Fen."><meta property="og:description" content="A little helper for your Mac. Say it. It’s done."><meta property="og:image" content="https://0xadityasingh.github.io/fen/share.jpg"><meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.png">
+<style>
+:root{--accent:#F2803F;--ink:#18211F;--soft:#4B5B57;--paper:#F6F6F2;--card:#fff;--line:#18211f1f;--sky1:#F0EFE6;--sky2:#C9D8CE;--h1:#B5C9BE;--h2:#8FACA1;--h3:#638A80;--h4:#3F665E;--coal:#141416;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--ink:#EDF1EC;--soft:#A9B8B2;--paper:#121917;--card:#1B2522;--line:#ffffff1f;--sky1:#17211F;--sky2:#28403A;--h1:#2B4740;--h2:#243D37;--h3:#1D322D;--h4:#162621;color-scheme:dark}}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--paper);color:var(--ink);font:18px/1.55 -apple-system,system-ui,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+h1,h2{letter-spacing:-.035em;line-height:1.04;font-weight:680;margin:0;text-wrap:balance}
+h1{font-size:clamp(56px,10vw,124px)}h2{font-size:clamp(34px,4.6vw,56px)}
+p{margin:0;text-wrap:pretty}a{color:inherit}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:8px}
+.in{width:min(1080px,100% - 48px);margin-inline:auto}
+.hero{position:relative;height:max(720px,100svh);max-height:1100px;overflow:hidden;background:linear-gradient(var(--sky1),var(--sky2));text-align:center}
+.hero svg{position:absolute;inset:auto 0 -1px;width:100%;height:58%}
+.top{position:relative;z-index:2;padding-top:clamp(48px,9vh,100px)}
+.top p{font-size:clamp(19px,2vw,24px);line-height:1.4;max-width:29em;margin:18px auto 26px;padding-inline:24px}
+.btn{display:inline-block;font:inherit;font-weight:600;font-size:17px;line-height:1.1;padding:15px 24px;border-radius:99px;text-decoration:none;background:var(--coal);color:#fff;border:0;cursor:pointer}
+.btn.b{background:none;box-shadow:inset 0 0 0 1.5px currentColor;color:var(--ink)}.row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+.fen{--s:min(42vh,400px);position:absolute;z-index:2;left:50%;bottom:7%;width:var(--s);height:var(--s);margin-left:calc(var(--s)/-2);border:0;padding:0;background:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.fen::before{content:"";position:absolute;left:12%;right:12%;bottom:-2%;height:15%;background:radial-gradient(closest-side,#0a1a1670,#0a1a1622 60%,#0000)}
+.fen i,.mini{display:block;width:100%;height:100%;background-size:700% 600%;transform-origin:50% 90%}
+.fen.hop i{animation:hop .62s}@keyframes hop{18%{transform:scale(1.12,.85)}45%{transform:translateY(-13%) scale(.95,1.08)}80%{transform:scale(1.1,.87)}}
+.film{background:var(--h4);color:#fff;padding:64px 0 96px}.film h2{margin-bottom:28px}
+video{display:block;width:100%;aspect-ratio:16/9;border-radius:18px;background:#141416}.film small{display:block;margin-top:14px;color:#ffffffc4;font-size:15px}
+section{padding:104px 0 0}.lead{color:var(--soft);font-size:20px;max-width:34em;margin-top:16px}
+.say{margin:44px 0 0;padding:0;list-style:none}.say li{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:32px;align-items:center;padding:20px 0;border-top:1px solid var(--line)}
+.say b{justify-self:start;background:var(--coal);color:#fff;border-radius:24px;padding:11px 20px;font-weight:550;box-shadow:inset 0 0 0 1px #ffffff29}.say span{color:var(--soft)}
+.asks{display:grid;grid-template-columns:1fr 1fr;gap:64px;align-items:center}
+.stage{display:flex;align-items:center;justify-content:center;gap:4px;min-height:260px}.mini{width:150px;height:150px;flex:none;transition:transform .3s}
+.bub{background:var(--coal);color:#fff;border:1px solid #ffffff29;border-radius:24px;padding:18px;width:290px;font-size:15px}
+.bub strong{font-size:17px;font-weight:620}.bub code{display:block;background:#ffffff16;border-radius:12px;padding:10px 13px;margin:12px 0;font:13px ui-monospace,monospace;color:#ffffffcc}
+.bub div{display:flex;gap:8px}.bub button{flex:1;border:0;border-radius:99px;height:40px;font:inherit;font-weight:600;font-size:15px;line-height:1.1;background:#ffffff21;color:#fff;cursor:pointer}.bub button+button{background:#fff;color:var(--coal)}
+.faces{display:grid;grid-template-columns:repeat(9,1fr);gap:10px;margin-top:40px}.faces button{border:0;background:var(--card);border-radius:20px;padding:10px 4px 12px;font:inherit;font-weight:500;font-size:15px;line-height:1.1;color:var(--soft);cursor:pointer;box-shadow:inset 0 0 0 1px var(--line)}
+.faces img{display:block;width:100%;height:auto}.faces [aria-pressed=true]{box-shadow:inset 0 0 0 2.5px var(--accent);color:var(--ink)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:64px;margin-top:40px}.two h3,.steps h3{font-size:21px;letter-spacing:-.015em;margin:0 0 8px}.two p,.steps p{color:var(--soft)}
+.steps{margin:40px 0 0;padding:0;list-style:none;counter-reset:n}.steps li{counter-increment:n;display:grid;grid-template-columns:44px minmax(0,1fr);padding:26px 0;border-top:1px solid var(--line)}.steps li::before{content:counter(n);font-weight:680;font-size:21px;color:var(--accent)}
+.cmd{position:relative;margin-top:14px}.cmd pre{margin:0;background:var(--coal);color:#F1F4F1;border-radius:14px;padding:17px 90px 17px 20px;overflow-x:auto;font:15px/1.6 ui-monospace,monospace}.cmd button{position:absolute;right:9px;top:9px;border:0;border-radius:9px;background:#2d2e33;color:#fff;font:inherit;font-weight:600;font-size:13px;line-height:1.1;padding:10px 13px;cursor:pointer}
+footer{margin-top:112px;padding:30px 0 44px;border-top:1px solid var(--line);color:var(--soft);font-size:15px}
+@media(prefers-color-scheme:dark){.top .btn:not(.b){background:#EDF1EC;color:#141416}}
+@media(max-width:820px){.cmd pre{padding-right:20px}.cmd button{position:static;margin-top:8px;width:100%}section{padding-top:80px}.asks,.two{grid-template-columns:1fr;gap:36px}.faces{grid-template-columns:repeat(3,1fr)}.say li{grid-template-columns:1fr;gap:12px}.mini{width:104px;height:104px}.bub{width:230px}.fen{--s:min(38vh,300px)}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.fen.hop i{animation:none}}
+</style></head><body>
+<header class="hero"><div class="top"><h1>Meet Fen.</h1><p>A little helper that lives on your Mac. Say what you want, and it takes the mouse, clicks, types and gets it done.</p><div class="row"><a class="btn" href="#install">Install Fen</a><a class="btn b" href="#film">Watch the film</a></div></div>
+<svg viewBox="0 0 1600 520" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><path fill="var(--h1)" d="M0 150C200 70 380 90 560 135S960 60 1160 90 1460 150 1600 90V520H0Z"/><path fill="var(--h2)" d="M0 250C260 180 420 230 700 250S1200 170 1600 230V520H0Z"/><path fill="var(--h3)" d="M0 360C300 300 620 360 860 350S1380 290 1600 340V520H0Z"/><path fill="var(--h4)" d="M0 460C300 420 700 470 1000 448S1400 420 1600 446V520H0Z"/><g stroke="var(--h4)" stroke-width="5" stroke-linecap="round" fill="none"><path d="M190 490Q196 370 182 300M230 490Q232 390 250 330M160 490Q156 410 140 366M1390 490Q1394 370 1410 290M1430 490Q1430 390 1422 340"/><path stroke-width="13" d="M182 296V262M250 326V292M1410 286V252M1422 336V302"/></g></svg>
+<button class="fen" aria-label="Say hello to Fen"><i></i></button></header>
+<main>
+<div class="film" id="film"><div class="in"><h2>Say it. It’s done.</h2><video controls playsinline preload="none" poster="poster.jpg" src="fen.mp4"></video><small>An animated film, not a screen recording. Real tasks take longer, because Fen thinks between steps. Gmail and WhatsApp belong to their owners, and Fen isn’t affiliated with them.</small></div></div>
+<section><div class="in"><h2>Just talk to it</h2><p class="lead">Press Control and Space, and say it. No button to hold. Press again when you’re finished, or type in the menu bar instead.</p>
+<ul class="say"><li><b>Open my Downloads</b><span>The folder opens straight away.</span></li><li><b>Draft an email to Sam about Friday</b><span>In the Gmail tab you already have open, Fen clicks Compose, fills it in, and leaves it for you to send.</span></li><li><b>What’s this error on my screen?</b><span>Fen reads the window in front of you and explains it.</span></li><li><b>Put these screenshots in a folder</b><span>It moves the files, and asks first if anything would be overwritten or deleted.</span></li></ul></div></section>
+<section><div class="in asks"><div><h2>You get the last word</h2><p class="lead">Fen gets on with the small things. Before it sends, buys or deletes something, it stops and asks. Press Escape twice to stop it at any time.</p></div>
+<div class="stage"><div class="bub"><strong id="q">Click Send?</strong><code id="w">In Mail</code><div><button id="no">Don’t</button><button id="yes">Allow</button></div></div><i class="mini" id="mini" aria-hidden="true"></i></div></div></section>
+<section><div class="in"><h2>Nine faces. Pick yours.</h2><p class="lead">Each one listens, thinks, worries and naps in its own way. Give it a name too.</p><div class="faces" id="faces"></div></div></section>
+<section><div class="in"><h2>Your model, your Mac</h2><div class="two"><div><h3>Use what you already have</h3><p>Connect a Claude or ChatGPT plan, or an API key for OpenAI, Gemini or OpenRouter. Or run a model on your own Mac with Ollama.</p></div><div><h3>What leaves your Mac</h3><p>Fen has no server. Your voice is turned into text on your Mac. What you say, and what Fen reads to do the job, goes to the model you picked. With Ollama, nothing leaves.</p></div><div><h3>What it never reads</h3><p>Password fields and password managers. You can also hide any other app from it.</p></div><div><h3>Still early</h3><p>Fen is a young project and can get things wrong. Keep an eye on it, and read what it asks before you press Allow.</p></div></div></div></section>
+<section id="install"><div class="in"><h2>Install Fen</h2><p class="lead">You need a Mac with Apple silicon (M1 or later) and macOS 15 or later. Fen is built on your Mac from its source code.</p>
+<ol class="steps"><li><div><h3>Get Apple’s command line tools</h3><p>Skip this if you already have them.</p><div class="cmd"><pre>xcode-select --install</pre></div></div></li>
+<li><div><h3>Download and build Fen</h3><p>Paste this into Terminal. It takes about a minute.</p><div class="cmd"><pre>git clone https://github.com/0xAdityaSingh/fen.git
+cd fen
+./build.sh</pre></div></div></li>
+<li><div><h3>Open it</h3><p>Move Fen to your Applications folder first if you’d like to keep it there.</p><div class="cmd"><pre>open Fen.app</pre></div></div></li>
+<li><div><h3>Connect a model and say hello</h3><p>Click Fen in the menu bar, choose Model, and connect one. Under Access, let Fen see and use apps. Then press Control and Space, and talk.</p></div></li></ol></div></section>
+</main>
+<footer><div class="in"><a href="https://github.com/0xAdityaSingh/fen">Source code on GitHub</a></div></footer>
+<script>
+const $=s=>document.querySelector(s),NAMES={fen:['Fen','#F2803F'],bao:['Bao','#7FA66A'],hoot:['Hoot','#DDA04C'],bruno:['Bruno','#C38F5A'],clover:['Clover','#E79A9C'],onyx:['Onyx','#8C90A8'],lotl:['Lotl','#F08A98'],koa:['Koa','#7E9DC2'],pond:['Pond','#79B067']};
+const hero=$('.fen'),big=$('.fen i'),mini=$('#mini'),calm=matchMedia('(prefers-reduced-motion:reduce)').matches;let who='fen',mood=null,look=[3,2],mm=[3,1];
+const at=(el,x,y)=>el.style.backgroundPosition=`${x/6*100}% ${y/5*100}%`;
+const paint=()=>{mood===null?at(big,...look):at(big,mood,5);at(mini,...mm)};
+const wear=n=>{const im=new Image();im.onload=()=>{who=n;for(const e of[big,mini])e.style.backgroundImage=`url(faces/${n}.webp)`;document.documentElement.style.setProperty('--accent',NAMES[n][1]);document.querySelectorAll('.faces button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.n==n));paint()};im.src=`faces/${n}.webp`};
+$('#faces').innerHTML=Object.entries(NAMES).map(([n,[t]])=>`<button data-n="${n}" aria-pressed="${n=='fen'}"><img src="faces/${n}-small.webp" width="110" height="110" alt="" loading="lazy">${t}</button>`).join('');
+$('#faces').onclick=e=>{const b=e.target.closest('button');if(b){wear(b.dataset.n);joy()}};
+addEventListener('pointermove',e=>{if(calm)return;const r=hero.getBoundingClientRect(),f=(v,n)=>Math.round((Math.max(-1,Math.min(1,v))+1)/2*n);look=[f((e.clientX-r.x-r.width/2)/500,6),f((e.clientY-r.y-r.height/2)/380,4)];const m=mini.getBoundingClientRect();mm=[f((e.clientX-m.x-75)/400,6),f((e.clientY-m.y-75)/300,4)];paint()});
+let back;const joy=()=>{mood=2;paint();hero.classList.remove('hop');void hero.offsetWidth;hero.classList.add('hop');clearTimeout(back);back=setTimeout(()=>{mood=null;paint()},1100)};hero.onclick=joy;
+if(!calm)setInterval(()=>{if(mood!==null)return;[[1,0],[0,50],[1,130],[null,180]].forEach(([m,d])=>setTimeout(()=>{if(mood===2)return;mood=m;paint()},d))},3800);
+const ASK=[['Click Send?','In Mail'],['Press return?','In WhatsApp'],['Click Delete?','In Photos']];let n=0;
+const answer=ok=>{mm=ok?[2,5]:[3,4];at(mini,...mm);mini.style.transform=ok&&!calm?'translateY(-14px)':'';$('#q').textContent=ok?'Done.':'Okay, I won’t.';setTimeout(()=>{n=(n+1)%ASK.length;$('#q').textContent=ASK[n][0];$('#w').textContent=ASK[n][1];mini.style.transform='';mm=[2,1];paint()},1300)};
+$('#yes').onclick=()=>answer(true);$('#no').onclick=()=>answer(false);
+document.querySelectorAll('.cmd').forEach(c=>{const b=document.createElement('button');b.textContent='Copy';b.onclick=async()=>{try{await navigator.clipboard.writeText(c.querySelector('pre').textContent);b.textContent='Copied'}catch{b.textContent='Select it'}setTimeout(()=>b.textContent='Copy',1500)};c.append(b)});
+wear('fen');
+</script></body></html>
