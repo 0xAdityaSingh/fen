@@ -163,3 +163,5 @@ Fen isn't affiliated with Anthropic, OpenAI, Google, WhatsApp or anyone else nam
 ## License
 
 [MIT](LICENSE)
+
+[![As seen on Open Source Alternatives](https://www.opensourcealternatives.to/badge-osa.svg)](https://www.opensourcealternatives.to)
