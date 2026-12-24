@@ -535,6 +535,19 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
     private(set) var tour = (UserDefaults.standard.object(forKey: "tour") as? Int).flatMap(Tour.init) {
         didSet { UserDefaults.standard.set(tour?.rawValue, forKey: "tour"); stir(); onShown() }
     }
+    let updates = Updates()
+    /// A new version to mention. It goes away by itself; the menu keeps it.
+    var news: String? { didSet { onShown() } }
+    func tell(_ version: String) {
+        Task {
+            while busy || listening || phase != .rest || tour != nil { try? await Task.sleep(for: .seconds(5)) } // never in the middle of something
+            stir()
+            Sound.done.play()
+            news = version
+            try? await Task.sleep(for: .seconds(60))
+            news = nil
+        }
+    }
     func beginTour() { if listening || busy { end() }; tour = .hello }
     func nextStep() { withAnimation(.spring(duration: 0.35, bounce: 0.15)) { tour = tour?.next } }
     func endTour() { tour = nil; Sound.done.play(); flash("I’m right here when you need me.") }
@@ -1065,7 +1078,7 @@ struct Bubble: View {
 
     var body: some View {
         let g = me.guide, corner = Alignment(horizontal: g.onLeft ? .leading : .trailing, vertical: g.low ? .bottom : .top)
-        let shape = RoundedRectangle(cornerRadius: me.phase == .ask || (me.phase == .rest && me.tour != nil) ? 24 : 19, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: me.phase == .ask || (me.phase == .rest && (me.tour != nil || me.news != nil)) ? 24 : 19, style: .continuous)
         ZStack(alignment: corner) {
             Color.clear
             if visible {
@@ -1087,7 +1100,7 @@ struct Bubble: View {
     private var visible: Bool {
         if me.guide.carried { return false }
         return switch me.phase {
-        case .rest: me.hovering || me.tour != nil
+        case .rest: me.hovering || me.tour != nil || me.news != nil
         case .working: !me.guide.helping // its hands are doing the talking
         default: true
         }
@@ -1097,6 +1110,8 @@ struct Bubble: View {
         switch me.phase {
         case .rest where me.tour != nil:
             Welcome(me: me, step: me.tour!)
+        case .rest where me.news != nil:
+            News(me: me, version: me.news!)
         case .rest:
             HStack(spacing: 7) {
                 Text("Talk").font(.system(size: 12.5, weight: .medium))
@@ -1201,6 +1216,7 @@ final class BodyHost: NSHostingView<DotBody> {
         me.onShown = { [weak self] in self?.show() }
         me.stir()
         Task { await me.brains.refresh() }
+        me.updates.watch { [weak self] in self?.me.tell($0) }
         place()
         NotificationCenter.default.addObserver(self, selector: #selector(place), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         listenForHotKey()
@@ -1241,7 +1257,7 @@ final class BodyHost: NSHostingView<DotBody> {
     }
     @objc private func place() { me.guide.recheck(); show() }
     /// Hidden Fens still turn up when called.
-    private func show() { for w in windows { if me.shown || me.phase != .rest || me.tour != nil { w.orderFrontRegardless() } else { w.orderOut(nil) } } }
+    private func show() { for w in windows { if me.shown || me.phase != .rest || me.tour != nil || me.news != nil { w.orderFrontRegardless() } else { w.orderOut(nil) } } }
     private func hover() { me.watch(CGEvent(source: nil)?.location ?? .zero) }
     /// ⌃Space from any app. A Carbon hot key needs no Accessibility permission.
     private func listenForHotKey() {
@@ -1264,6 +1280,7 @@ final class BodyHost: NSHostingView<DotBody> {
         if CommandLine.arguments.contains("--check") {
             for c in Look.Character.allCases { Guard.must(Studio.shared?.photograph(Look(character: c), Face(), pixels: 64) != nil, "drawing \(c)") }
             for s in [Sound.listen, .rest, .click, .ask, .done, .oops] { Guard.must((NSSound(data: s.wav)?.duration ?? 0) > 0.3, "sound \(s)") }
+            Updates.check()
             Guard.check()
             exit(0)
         }

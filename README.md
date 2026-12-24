@@ -69,7 +69,7 @@ Fen's face sits in the menu bar while it's running. Click it and turn on **Open 
 
 ### Update
 
-Download the newest Fen.dmg and drag it into Applications again, replacing the old one. Your settings stay.
+Fen tells you when there's a new version. Quit Fen, download the newest Fen.dmg, and drag it into Applications again, replacing the old one. Your settings stay.
 
 ### Build it yourself
 
@@ -105,6 +105,7 @@ If Fen can't hear you, turn on Dictation in System Settings › Keyboard. It nee
 - Fen has no server. Speech is turned into text on your Mac.
 - What you say, and what Fen reads to do the job, goes to the model you picked. With Ollama, it stays on your Mac.
 - API keys are kept in your Mac's keychain.
+- About once a day, Fen asks GitHub for its newest version number. Nothing about you is sent, and it never installs anything by itself. Turn it off under **Access**.
 - Password fields and password managers are never read. You can hide other apps under **Access**.
 - Fen is early software that controls your computer, and models make mistakes. Read what it asks before you press Allow. The word list that decides when to ask is English only.
 
@@ -127,6 +128,7 @@ build.sh     builds, signs and checks Fen.app
 | `Models.swift`, `ChatGPT.swift` | The other models |
 | `Menu.swift`, `Welcome.swift` | The menu bar panel and the welcome guide |
 | `Characters.swift` | Draws the nine characters |
+| `Updates.swift` | Notices new versions |
 | `Hobbies.swift`, `Sounds.swift` | What it does when left alone, and its little noises |
 
 Some inner names still say "Dot", the app's first name. macOS ties permissions and settings to them.

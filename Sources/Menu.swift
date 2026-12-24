@@ -91,7 +91,9 @@ struct MenuPanel: View {
         }
         Spacer(minLength: 0)
         HStack {
-            Text("⌃ Space to talk").foregroundStyle(.tertiary)
+            if let v = me.updates.fresh {
+                Button { NSWorkspace.shared.open(Updates.page); dismiss() } label: { Label("Get Fen \(v)", systemImage: "arrow.down.circle.fill").foregroundStyle(me.look.color).contentShape(.rect) }.buttonStyle(.plain)
+            } else { Text("⌃ Space to talk").foregroundStyle(.tertiary) }
             Spacer()
             Button { NSApp.terminate(nil) } label: { Text("Quit").padding(.horizontal, 8).frame(height: 24).contentShape(.rect) }
                 .buttonStyle(.plain).foregroundStyle(.secondary).keyboardShortcut("q").padding(.trailing, -8)
@@ -248,6 +250,8 @@ struct MenuPanel: View {
             }
         }
         Note((canPicture ? "" : "After turning on pictures, quit and reopen Fen. ") + "Password managers are always off limits, and password fields are never read.")
+        Card { Switch("Check for updates", icon: "arrow.down.circle", isOn: .init(get: { me.updates.on }, set: { me.updates.on = $0 })) }
+        Note("You have Fen \(Updates.mine). About once a day, Fen asks GitHub for the newest version number. Nothing about you is sent.")
         Button("Show the welcome guide") { dismiss(); me.beginTour() }.buttonStyle(.link).font(.system(size: 12)).padding(.horizontal, 4)
     }
     private func permission(_ title: String, _ about: String, _ on: Bool, _ ask: @escaping () -> Void) -> some View {
