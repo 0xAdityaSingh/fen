@@ -1,9 +1,10 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Fen, a little helper for your Mac</title>
-<meta name="description" content="Say what you want. Fen takes the mouse, clicks, types and gets it done on your Mac, and asks before anything that matters. The rest of the time, it knits.">
+<title>Fen: open-source AI assistant for Mac you can talk to</title>
+<meta name="description" content="A free, open-source AI assistant for Mac. Talk, and Fen clicks, types and draws on your screen, and asks before it sends or deletes. Use Claude, ChatGPT, Gemini or a local model.">
 <meta property="og:title" content="Meet Fen."><meta property="og:description" content="It lives on your Mac, does things when you call, and has hobbies when you don’t."><meta property="og:image" content="https://0xadityasingh.github.io/fen/share.jpg?v=4"><meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="icon.png">
+<meta property="og:url" content="https://0xadityasingh.github.io/fen/"><meta property="og:type" content="website"><link rel="canonical" href="https://0xadityasingh.github.io/fen/"><link rel="icon" href="icon.png">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fen", "description": "A free, open-source AI assistant for Mac. Talk, and it clicks, types and draws on your screen.", "applicationCategory": "UtilitiesApplication", "operatingSystem": "macOS 15 or later, Apple silicon", "url": "https://0xadityasingh.github.io/fen/", "downloadUrl": "https://github.com/0xAdityaSingh/fen/releases/latest/download/Fen.dmg", "image": "https://0xadityasingh.github.io/fen/share.jpg", "license": "https://opensource.org/license/mit", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "author": {"@type": "Person", "name": "0xAdityaSingh", "url": "https://github.com/0xAdityaSingh"}}</script>
 <style>
 :root{--accent:#F2803F;--ink:#18211F;--soft:#4B5B57;--paper:#F6F6F2;--card:#fff;--line:#18211f1f;--sky1:#F0EFE6;--sky2:#C9D8CE;--h1:#B5C9BE;--h2:#8FACA1;--h3:#638A80;--h4:#3F665E;--coal:#141416;color-scheme:light}
 @media(prefers-color-scheme:dark){:root{--ink:#EDF1EC;--soft:#A9B8B2;--paper:#121917;--card:#1B2522;--line:#ffffff1f;--sky1:#17211F;--sky2:#28403A;--h1:#2B4740;--h2:#243D37;--h3:#1D322D;--h4:#162621;color-scheme:dark}}
@@ -57,7 +58,7 @@ footer{margin-top:112px;padding:30px 0 44px;border-top:1px solid var(--line);col
 @media(max-width:820px){.show .mini{position:static;width:104px;height:104px;margin-top:10px}.show .bub{position:absolute;right:0;left:112px;bottom:22px;max-width:none;width:auto}}
 @media(prefers-reduced-motion:reduce){.ink,.tag{animation:none}}
 </style></head><body>
-<header class="hero"><div class="top"><h1>Meet Fen.</h1><p>A little helper that lives on your Mac. Say what you want, and it clicks, types, draws on your screen and gets it done.</p><div class="row"><a class="btn" href="#install">Get Fen</a><a class="btn b" href="#film">Watch the film</a></div></div>
+<header class="hero"><div class="top"><h1>Meet Fen.</h1><p>A free, open-source AI assistant that lives on your Mac. Say what you want, and it clicks, types, draws on your screen and gets it done.</p><div class="row"><a class="btn" href="#install">Get Fen</a><a class="btn b" href="#film">Watch the film</a></div></div>
 <svg viewBox="0 0 1600 520" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><path fill="var(--h1)" d="M0 150C200 70 380 90 560 135S960 60 1160 90 1460 150 1600 90V520H0Z"/><path fill="var(--h2)" d="M0 250C260 180 420 230 700 250S1200 170 1600 230V520H0Z"/><path fill="var(--h3)" d="M0 360C300 300 620 360 860 350S1380 290 1600 340V520H0Z"/><path fill="var(--h4)" d="M0 460C300 420 700 470 1000 448S1400 420 1600 446V520H0Z"/><g stroke="var(--h4)" stroke-width="5" stroke-linecap="round" fill="none"><path d="M190 490Q196 370 182 300M230 490Q232 390 250 330M160 490Q156 410 140 366M1390 490Q1394 370 1410 290M1430 490Q1430 390 1422 340"/><path stroke-width="13" d="M182 296V262M250 326V292M1410 286V252M1422 336V302"/></g></svg>
 <button class="fen" aria-label="Say hello to Fen"><i></i></button></header>
 <main>
@@ -93,7 +94,7 @@ cd fen
 ./build.sh
 cp -R Fen.app /Applications/ &amp;&amp; open /Applications/Fen.app</pre></div></div></div></section>
 </main>
-<footer><div class="in"><a href="https://github.com/0xAdityaSingh/fen">Source code on GitHub</a></div></footer>
+<footer><div class="in row" style="justify-content:flex-start;gap:28px"><a href="https://github.com/0xAdityaSingh/fen">Source code on GitHub</a><a href="skydive-alternative/">Fen and OpenAI Skydive compared</a></div></footer>
 <script>
 const $=s=>document.querySelector(s),NAMES={fen:['Fen','#F2803F'],bao:['Bao','#7FA66A'],hoot:['Hoot','#DDA04C'],bruno:['Bruno','#C38F5A'],clover:['Clover','#E79A9C'],onyx:['Onyx','#8C90A8'],lotl:['Lotl','#F08A98'],koa:['Koa','#7E9DC2'],pond:['Pond','#79B067']};
 const hero=$('.fen'),big=$('.fen i'),mini=$('#mini'),ear=$('#ear'),guide=$('#guide'),wonder=$('#wonder'),calm=matchMedia('(prefers-reduced-motion:reduce)').matches;let who='fen',mood=null,look=[3,2],mm=[3,1],gm=[1,1],wm=[2,1];

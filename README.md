@@ -1,8 +1,8 @@
 <img src="docs/app-icon.png" width="112" alt="Fen's icon">
 
-# Fen
+# Fen: an open-source AI assistant for Mac
 
-A little helper that lives on your Mac. Say what you want, and Fen takes the mouse, clicks, types and gets it done.
+A little helper that lives on your Mac. Say what you want, and Fen takes the mouse, clicks, types, draws on your screen and gets it done. It's free, and it works with Claude, ChatGPT, Gemini or a model on your own Mac.
 
 [![Watch the film](docs/poster.jpg)](https://0xadityasingh.github.io/fen/#film)
 
@@ -15,6 +15,8 @@ A little helper that lives on your Mac. Say what you want, and Fen takes the mou
 - **Asks when it matters.** Before it sends, buys or deletes something, it shows you exactly what and waits for your OK.
 - **Your choice of model.** Claude, ChatGPT, OpenAI, Gemini, OpenRouter, or Ollama on your own Mac.
 - **Nine characters**, from a fox to a frog. Left alone, they knit, read, drink tea, listen to music, blow bubbles and nap.
+
+Looking for an open-source alternative to OpenAI Skydive? Here's [a fair comparison](https://0xadityasingh.github.io/fen/skydive-alternative/), including where Skydive is better.
 
 ## Install
 
