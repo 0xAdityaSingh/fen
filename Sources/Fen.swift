@@ -476,7 +476,10 @@ struct Claude {
         and `osascript` for apps that aren't in front. Run one simple command per call, without chaining, and give each a short plain description, \
         because the user may see it. Use full paths. Don't ask for permission in words: just do it, and the app stops you when something needs their OK. \
         To delete something, move it to the Trash. If the user declines a step, stop and don't work around it.
-        If they ask you to draft or write something without details, open the blank draft first, then ask who it's for and what it should say.
+        If something only the user knows is missing, get as far as you can, then ask with ask_user and carry on with the answer.
+        You can draw on their screen. When seeing is clearer than reading, such as where something is, how something works, or how things stand, draw it instead of describing it, \
+        and if they want to learn, show them rather than doing it for them. What's in a picture has no item numbers, so look with picture before drawing on it.
+        When something is going to change, watch for it and carry on by yourself; don't ask the user to report back.
         If what you need isn't in view, look for it the way a person would before giving up: search, a button for something new, menus, scrolling. \
         Read what a thing is called before clicking it, and go back if it was the wrong one. Be sure who or what you're acting on.
         If the task has no fixed end, such as playing a game, keep going until it's over or the user stops you. Don't pause to report.
@@ -625,10 +628,12 @@ enum Keys: String, CaseIterable {
 
 // MARK: - Assistant
 
-enum Phase: Equatable { case rest, listening, working, reply, ask }
+enum Phase: Equatable { case rest, listening, working, reply, ask, question }
 
 @MainActor @Observable final class Assistant {
     struct Ask { let title: String, detail: String, answer: (Bool) -> Void; var spoken = false }
+
+    struct Question { let text: String, choices: [String], answer: (String?) -> Void; var heard = "" }
 
     var look = Look.load() { didSet { if look != oldValue { look.save() } } }
     private(set) var phase = Phase.rest
@@ -636,6 +641,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
     private(set) var caption = ""
     private(set) var levels = [Double](repeating: 0, count: 26)
     private(set) var pending: Ask?
+    private(set) var asked: Question?
     var hovering = false { didSet { if hovering { stir() } } }
     private(set) var gaze = CGSize.zero
     private(set) var dozing = false
@@ -694,12 +700,12 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             MainActor.assumeIsolated { if let app, app.processIdentifier != getpid() { self?.front = app } }
         }
-        voice.onPartial = { [weak self] text in guard let self else { return }; stayAwake(); if !busy { show(.listening, text) } }
+        voice.onPartial = { [weak self] text in guard let self else { return }; stayAwake(); if phase == .question { asked?.heard = text } else if !busy { show(.listening, text) } }
         voice.onSaid = { [weak self] in self?.said($0) }
         voice.onLevel = { [weak self] in guard let self else { return }; levels.removeFirst(); levels.append($0) }
         voice.onProblem = { [weak self] text in guard let self else { return }; listening = false; idle?.cancel(); if !busy { Sound.oops.play(); flash(text, upset: true) } }
     }
-    var busy: Bool { phase == .working || phase == .ask }
+    var busy: Bool { [.working, .ask, .question].contains(phase) }
 
     /// After a break, start fresh: old screens would only cost more and confuse.
     private func freshen() { if Date.now.timeIntervalSince(lastUsed) > 600 { forget() } }
@@ -766,13 +772,19 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
             show(listening ? .listening : .rest)
         }
     }
-    func toggle() { listening || busy ? end() : begin() }
+    func toggle() {
+        if phase == .question, !listening { return openMicrophone() } // to answer it
+        listening || busy ? end() : begin()
+    }
     func begin() {
         guard !listening else { return }
         job?.cancel()
+        show(.listening)
+        openMicrophone()
+    }
+    private func openMicrophone() {
         listening = true
         levels = levels.map { _ in 0 }
-        show(.listening)
         Sound.listen.play()
         voice.start()
         stayAwake()
@@ -791,6 +803,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
         next = nil
         job?.cancel()
         pending?.answer(false)
+        asked?.answer(nil)
         stopWatchingEscape()
         guide.outline(nil)
         guide.park()
@@ -819,6 +832,8 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
             cancelJob()
             return flash("Stopped")
         }
+        if phase == .question { asked?.answer(text); return }
+        if !busy, !guide.marks.isEmpty, ["clear", "clear it", "clear that", "clear the screen", "clear the drawings", "hide that", "remove that", "remove the drawings", "got it"].contains(word) { guide.wipe(); return show(.listening) }
         guard busy else { return ask(text) }
         next = [next, text].compactMap { $0 }.joined(separator: " ")
         if phase == .working { show(.working, "Next: " + text) } // heard, and it'll get to it
@@ -835,7 +850,8 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
             defer { if !Task.isCancelled, !busy { stopWatchingEscape() } }
             var answer: String, ending = Sound.done
             do {
-                let hands = Hands(screen: screen, front: front, hiddenApps: { self.hiddenApps }, guide: guide, step: { self.show(.working, $0) }, approve: { await self.approve($0, $1) })
+                let hands = Hands(screen: screen, front: front, hiddenApps: { self.hiddenApps }, guide: guide, step: { self.show(.working, $0) }, approve: { await self.approve($0, $1) },
+                                  question: { await self.question($0, $1) })
                 guard let model = brains.model else { throw Claude.Failure(message: "Choose a model in my menu first") }
                 if brains.provider == .claude {
                     answer = try await Claude(name: look.displayName, model: model, session: session, onSession: { self.session = $0 },
@@ -883,6 +899,21 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
         }
         if !Task.isCancelled { show(.working, "Thinking") }
         return yes
+    }
+    /// Waits for an answer: clicked, typed or said.
+    private func question(_ text: String, _ choices: [String]) async -> String? {
+        let said = await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
+            asked = Question(text: text, choices: choices) { [weak self] said in
+                guard let self, asked != nil else { return } // answered once
+                asked = nil
+                done.resume(returning: said)
+            }
+            show(.question)
+            Sound.ask.play()
+            Task { try? await Task.sleep(for: .seconds(180)); if asked?.text == text { asked?.answer(nil) } } // they've walked off
+        }
+        if !Task.isCancelled { show(.working, "Thinking") }
+        return said
     }
     func hello() { flash("Hi, I’m \(look.displayName). Press \(keys.rawValue), then just talk.") }
 }
@@ -1125,7 +1156,7 @@ struct Dot: View {
             case .doing: break
             }
             while await go(0.12, soft, { $0.eyes = .init(width: 0.12 * side, height: 0) }), await hop(0.17, lean: 9 * side), await rest(0.18) { side = -side }
-        case .ask:
+        case .ask, .question:
             // Tilts its head and looks up at the question, with a nudge now and then.
             while await go(1.5, soft, { $0.tilt = -11; $0.eyes = .init(width: 0.07, height: -0.06) }), await hop(0.12), await go(1.5, soft, { $0.tilt = 9; $0.eyes = .init(width: 0.07, height: -0.06) }) {}
         case .reply:
@@ -1156,6 +1187,7 @@ struct Dot: View {
         case .listening: f.open = 1.08 + hear * 0.14
         case .working: f.open = 0.88; f.brow = 0.55
         case .ask: f.open = 1.12; f.brow = -0.85
+        case .question: f.open = 1.14; f.brow = -0.35
         case .reply, .rest: break
         }
         if effort { f.open = 0.9; f.brow = 0.65 }
@@ -1213,7 +1245,7 @@ struct Bubble: View {
 
     var body: some View {
         let g = me.guide, corner = Alignment(horizontal: g.onLeft ? .leading : .trailing, vertical: g.low ? .bottom : .top)
-        let shape = RoundedRectangle(cornerRadius: me.phase == .ask || (me.phase == .rest && (me.tour != nil || me.news != nil)) ? 24 : 19, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: me.phase == .ask || me.phase == .question || (me.phase == .rest && (me.tour != nil || me.news != nil)) ? 24 : 19, style: .continuous)
         ZStack(alignment: corner) {
             Color.clear
             if visible {
@@ -1251,6 +1283,10 @@ struct Bubble: View {
             HStack(spacing: 7) {
                 Text("Talk").font(.system(size: 12.5, weight: .medium))
                 Text(me.keys.rawValue).font(.system(size: 12.5)).foregroundStyle(.white.opacity(0.55))
+                if !me.guide.marks.isEmpty {
+                    Button { me.guide.wipe() } label: { Text("Clear drawings").font(.system(size: 12, weight: .medium)).padding(.horizontal, 9).frame(height: 22).background(.white.opacity(0.15), in: .capsule).contentShape(.capsule) }
+                        .buttonStyle(.plain).padding(.leading, 4).padding(.trailing, -7)
+                }
             }
             .fixedSize().padding(.horizontal, 13).frame(height: 32)
         case .listening:
@@ -1271,6 +1307,8 @@ struct Bubble: View {
             .padding(.leading, 14).padding(.trailing, 7).padding(.vertical, 7)
         case .reply:
             words(me.caption, cut: .tail).textSelection(.enabled).padding(.horizontal, 14).padding(.vertical, 10)
+        case .question:
+            if let q = me.asked { Asking(me: me, question: q) }
         case .ask:
             if let ask = me.pending {
                 VStack(alignment: .leading, spacing: 12) {
@@ -1312,6 +1350,35 @@ struct Bubble: View {
                 .background(fill, in: .capsule).contentShape(.capsule)
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// A question, and every way to answer it.
+private struct Asking: View {
+    let me: Assistant, question: Assistant.Question
+    @State private var typed = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Text(question.text).font(.system(size: 14, weight: .semibold)).lineSpacing(2).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 2)
+            ForEach(question.choices, id: \.self) { c in
+                Button { question.answer(c) } label: {
+                    Text(c).font(.system(size: 13, weight: .medium)).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(.white.opacity(0.13), in: .rect(cornerRadius: 11, style: .continuous)).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+            }
+            HStack(spacing: 8) {
+                if me.listening, typed.isEmpty {
+                    VoiceLine(levels: me.levels, color: me.look.color).frame(width: 64, height: 20).accessibilityHidden(true)
+                    Text(question.heard.isEmpty ? "Say it" : question.heard).font(.system(size: 12.5)).foregroundStyle(.white.opacity(question.heard.isEmpty ? 0.5 : 0.9)).lineLimit(2).truncationMode(.head)
+                    Spacer(minLength: 0)
+                }
+                TextField(me.listening ? "or type" : "Type, or \(me.keys.rawValue) to say it", text: $typed).textFieldStyle(.plain).font(.system(size: 13))
+                    .frame(maxWidth: me.listening && typed.isEmpty ? 54 : .infinity).onSubmit { let t = typed.trimmingCharacters(in: .whitespaces); if !t.isEmpty { question.answer(t) } }
+            }
+            .padding(.horizontal, 11).frame(minHeight: 34).background(.white.opacity(0.08), in: .rect(cornerRadius: 11, style: .continuous))
+        }
+        .padding(14).frame(width: 320)
     }
 }
 
@@ -1427,6 +1494,7 @@ final class BodyHost: NSHostingView<DotBody> {
             for c in Look.Character.allCases { Guard.must(Studio.shared?.photograph(Look(character: c), Face(), pixels: 64) != nil, "drawing \(c)") }
             for s in [Sound.listen, .rest, .click, .ask, .done, .oops] { Guard.must((NSSound(data: s.wav)?.duration ?? 0) > 0.3, "sound \(s)") }
             Updates.check()
+            Mark.check()
             Guard.check()
             exit(0)
         }

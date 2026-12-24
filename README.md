@@ -9,6 +9,8 @@ A little helper that lives on your Mac. Say what you want, and Fen takes the mou
 **[Download Fen](https://github.com/0xAdityaSingh/fen/releases/latest/download/Fen.dmg)** · [How to install](#install) · [Website and film](https://0xadityasingh.github.io/fen/)
 
 - **Hands-free.** Press <kbd>Control</kbd> <kbd>Space</kbd> and talk. No button to hold.
+- **Shows you.** Fen can draw on your screen: labels, arrows, circles, routes and cards. Say "show me where to click" or "put my name above my head".
+- **Asks and waits.** When something only you know is missing, Fen asks, then carries on with your answer.
 - **Real actions.** Opens apps and folders, runs commands, reads the window in front of you, clicks and types.
 - **Asks when it matters.** Before it sends, buys or deletes something, it shows you exactly what and waits for your OK.
 - **Your choice of model.** Claude, ChatGPT, OpenAI, Gemini, OpenRouter, or Ollama on your own Mac.
@@ -90,6 +92,7 @@ The first build makes a signing certificate that only your Mac uses, so macOS re
 | To | Do this |
 |---|---|
 | Start or stop talking | <kbd>Control</kbd> <kbd>Space</kbd>, or click Fen |
+| Clear Fen's drawings | Say "clear the screen", or point at Fen and click **Clear drawings** |
 | Use other keys to talk | Click **⌃ Space to talk** at the bottom of Fen's menu |
 | Type instead | Click Fen in the menu bar |
 | Stop what it's doing | <kbd>Esc</kbd> twice |
@@ -106,9 +109,10 @@ If Fen can't hear you, turn on Dictation in System Settings › Keyboard. It nee
 - Fen has no server. Speech is turned into text on your Mac.
 - What you say, and what Fen reads to do the job, goes to the model you picked. With Ollama, it stays on your Mac.
 - API keys are kept in your Mac's keychain.
+- Pictures are off until you turn them on under **Access**. When Fen looks at a window, a camera view included, that picture goes to the model you chose. With Claude, a copy may stay in Claude Code's own history on your Mac.
 - About once a day, Fen asks GitHub for its newest version number. Nothing about you is sent, and it never installs anything by itself. Turn it off under **Access**.
 - Password fields and password managers are never read. You can hide other apps under **Access**.
-- Fen is early software that controls your computer, and models make mistakes. Read what it asks before you press Allow. The word list that decides when to ask is English only.
+- Fen is early software that controls your computer, and models make mistakes. Read what it asks before you press Allow. The word list that decides when to ask is English; in other languages it also relies on the model's own warning.
 
 ## What's inside
 

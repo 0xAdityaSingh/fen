@@ -109,6 +109,40 @@ import SwiftUI
         layer?.orderFrontRegardless()
     }
 
+    // MARK: Drawings
+
+    private(set) var marks: [Mark] = []
+    private(set) var marksShown = true      // hidden while their window is
+    @ObservationIgnored private var following: Task<Void, Never>?
+    var screen: CGRect { Self.screen(at: origin).map(Self.area) ?? .zero }
+    static func screenArea(at p: CGPoint) -> CGRect { screen(at: p).map(area) ?? .zero }
+
+    /// Replaces what's drawn. `follow` says where it all is by now, or nil once the window has gone.
+    func draw(_ new: [Mark], follow: @escaping () async -> (marks: [Mark], shown: Bool)?) {
+        following?.cancel()
+        func bring() { if let b = marks.first(where: { !$0.box.isNull })?.box { cover(CGPoint(x: b.midX, y: b.midY)) } }
+        withAnimation(.spring(duration: 0.35, bounce: 0.25)) { marks = new; marksShown = true }
+        bring()
+        following = Task {
+            var missed = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                let now = await follow()
+                guard !Task.isCancelled else { return }
+                guard let now else { missed += 1; if missed > 8 { return wipe() }; continue } // a busy app may not answer for a moment
+                missed = 0
+                if now.marks != marks { marks = now.marks; if !helping, target == nil { bring() } }
+                if now.shown != marksShown { withAnimation(.easeOut(duration: 0.15)) { marksShown = now.shown } }
+            }
+        }
+    }
+    func wipe() {
+        following?.cancel()
+        guard !marks.isEmpty else { return }
+        withAnimation(.easeOut(duration: 0.2)) { marks = [] }
+        if !helping, target == nil { hideLayer() }
+    }
+
     /// Outline something without touching the mouse, so a question can show what it's about.
     func outline(_ box: CGRect?) {
         if let box { cover(CGPoint(x: box.midX, y: box.midY)) }
@@ -190,7 +224,7 @@ import SwiftUI
         wake()
     }
     private func hideLayer() {
-        Task { try? await Task.sleep(for: .milliseconds(400)); if !helping, target == nil { layer?.orderOut(nil) } }
+        Task { try? await Task.sleep(for: .milliseconds(400)); if !helping, target == nil, marks.isEmpty { layer?.orderOut(nil) } }
     }
 
     /// Moves Fen on a spring, so it swings and settles instead of sliding. Runs only while there's somewhere to go.
@@ -291,6 +325,7 @@ struct GuideLayer: View {
         let tint = me.look.color, m = at(g.mouse), d = at(g.dot)
         ZStack(alignment: .topLeading) {
             Color.clear
+            if g.marksShown { Marks(marks: g.marks, tint: tint, screen: g.screen) }
             if let box = g.target {
                 let r = min(12, box.height / 2 + 4)
                 RoundedRectangle(cornerRadius: r, style: .continuous).fill(tint.opacity(g.caret == nil ? 0.12 : 0.04))

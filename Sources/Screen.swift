@@ -157,22 +157,97 @@ actor Screen {
         return "Only what changed; the rest is as before.\n" + (added.map { "now: " + $0 } + (left.isEmpty ? [] : ["gone: " + left.prefix(40).joined(separator: ", ")])).joined(separator: "\n")
     }
 
-    /// A picture of the window `read` just described, with password fields blacked out.
-    func photograph(of n: Int?) async throws -> Data {
+    private func onScreen() async throws -> SCWindow {
         let all = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         let mine = all.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.frame.width > 60 }
         let wanted = window(AXUIElementCreateApplication(pid)).map(frame) ?? .null
         guard let w = mine.min(by: { Self.gap($0.frame, wanted) < Self.gap($1.frame, wanted) }) else { throw Problem(message: "That window isn’t on screen, so I can’t take a picture of it.") }
-        // Just the part that matters, if there is one: a smaller picture costs less and reads better.
-        var part = w.frame
-        if let n, let it = try? item(n), it.frame.width > 20, it.frame.height > 20 { part = it.frame.insetBy(dx: -12, dy: -12).intersection(w.frame) }
-        let scale = min(2, 1100 / max(part.width, part.height))
+        return w
+    }
+    private func capture(_ w: SCWindow, _ scale: CGFloat) async throws -> CGImage {
         let config = SCStreamConfiguration()
         config.width = Int(w.frame.width * scale)
         config.height = Int(w.frame.height * scale)
         config.showsCursor = false
         config.ignoreShadowsSingleWindow = true
-        let shot = try await SCScreenshotManager.captureImage(contentFilter: .init(desktopIndependentWindow: w), configuration: config)
+        return try await SCScreenshotManager.captureImage(contentFilter: .init(desktopIndependentWindow: w), configuration: config)
+    }
+    /// Up to six moments from the next while, side by side: one picture costs the model far less time than six.
+    /// It ends early when the window's words change, and with `untilChange`, soon after anything happens and settles.
+    func film(_ seconds: Double, untilChange: Bool) async throws -> (picture: Data, changed: Bool) {
+        let w = try await onScreen(), scale = min(1, 480 / w.frame.width), began = Date.now
+        var shots: [(image: CGImage, at: Double)] = [], first: [UInt8] = [], last: [UInt8] = [], changedAt: Double?
+        var words = saying(), checked = 0.0, told = false
+        while true {
+            try Task.checkCancellation()
+            let at = Date.now.timeIntervalSince(began)
+            guard let clean = Self.cover(try await capture(w, scale), hidden, in: w.frame, scale: scale) else { throw Problem(message: "The pictures didn’t come out.") }
+            let now = Self.glance(clean)
+            if first.isEmpty { first = now }
+            if changedAt == nil, Self.differs(first, now) { changedAt = at }
+            var settled = false
+            if let c = changedAt, at - c > 0.5 { settled = at - c > 2 || !Self.differs(last, now) }
+            last = now
+            shots.append((clean, at))
+            if shots.count > 40 { shots = shots.enumerated().filter { $0.offset % 2 == 0 }.map(\.element) } // a long wait thins out
+            if at >= seconds || told || (untilChange && settled) { break }
+            if at - checked > 0.7 { checked = at; let now = saying(); if now != words { words = now; told = true } } // one more picture, then stop
+            try await Task.sleep(for: .milliseconds(told ? 400 : untilChange ? 200 : 500))
+        }
+        // The end matters most, so when waiting for a change, take the start and the last five.
+        // The start, the end, and an even spread between them.
+        let end = shots.last!.at
+        let pick = shots.count <= 6 ? shots : (0..<6).map { (n: Int) in shots.min { abs($0.at - end * Double(n) / 5) < abs($1.at - end * Double(n) / 5) }! }
+        guard let data = Self.sheet(pick) else { throw Problem(message: "The pictures didn’t come out.") }
+        return (data, changedAt != nil || told)
+    }
+    /// What the window says, without its numbers, which can tick away without anything having happened.
+    private func saying() -> [String] {
+        guard let window = window(AXUIElementCreateApplication(pid)) else { return [] }
+        var out: [String] = [], seen = 0
+        func walk(_ e: AXUIElement, _ depth: Int) {
+            seen += 1
+            guard seen < 500, depth < 40 else { return }
+            let role = text(e, "AXRole")
+            if role == "AXStaticText" { return out.append(text(e, "AXValue").filter { !$0.isNumber }) }
+            if role == "AXButton" { return out.append(text(e, "AXTitle") + (get(e, "AXEnabled") as? Bool == false ? " (off)" : "")) }
+            for c in children(e) { walk(c, depth + 1) }
+        }
+        walk(window, 0)
+        return out
+    }
+    /// A tiny grey copy, enough to tell whether something happened.
+    static func glance(_ image: CGImage) -> [UInt8] {
+        var out = [UInt8](repeating: 0, count: 96 * 60)
+        out.withUnsafeMutableBytes { b in
+            let c = CGContext(data: b.baseAddress, width: 96, height: 60, bitsPerComponent: 8, bytesPerRow: 96, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)
+            c?.interpolationQuality = .medium
+            c?.draw(image, in: CGRect(x: 0, y: 0, width: 96, height: 60))
+        }
+        return out
+    }
+    /// A few words' worth of it changed clearly. Camera noise and a blinking cursor don't count.
+    static func differs(_ a: [UInt8], _ b: [UInt8]) -> Bool { a.count == b.count && zip(a, b).filter { abs(Int($0) - Int($1)) > 18 }.count >= 10 }
+    static func sheet(_ shots: [(image: CGImage, at: Double)]) -> Data? {
+        guard let first = shots.first?.image, let c = CGContext(data: nil, width: first.width * 3, height: first.height * 2, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+        defer { NSGraphicsContext.current = nil }
+        for (i, s) in shots.prefix(6).enumerated() {
+            let x = CGFloat(i % 3 * first.width), y = CGFloat((1 - i / 3) * first.height)
+            c.draw(s.image, in: CGRect(x: x, y: y, width: CGFloat(first.width), height: CGFloat(first.height)))
+            (String(format: " %d: %.1f s ", i + 1, s.at) as NSString).draw(at: CGPoint(x: x + 6, y: y + 6), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 15), .foregroundColor: NSColor.white, .backgroundColor: NSColor.black])
+        }
+        return c.makeImage().flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .jpeg, properties: [.compressionFactor: 0.7]) }
+    }
+
+    /// A picture of the window `read` just described, with password fields blacked out.
+    func photograph(of n: Int?) async throws -> Data {
+        let w = try await onScreen()
+        // Just the part that matters, if there is one: a smaller picture costs less and reads better.
+        var part = w.frame
+        if let n, let it = try? item(n), it.frame.width > 20, it.frame.height > 20 { part = it.frame.insetBy(dx: -12, dy: -12).intersection(w.frame) }
+        let scale = min(2, 1100 / max(part.width, part.height))
+        let shot = try await capture(w, scale)
         picture = (part, scale)
         let cut = CGRect(x: (part.minX - w.frame.minX) * scale, y: (part.minY - w.frame.minY) * scale, width: part.width * scale, height: part.height * scale)
         guard let clean = Self.cover(shot, hidden, in: w.frame, scale: scale)?.cropping(to: cut),
@@ -236,7 +311,7 @@ actor Screen {
     func item(atX x: Double, y: Double) throws -> Item {
         guard let picture else { throw Problem(message: "Take a picture first.") }
         let p = CGPoint(x: picture.frame.minX + x / picture.scale, y: picture.frame.minY + y / picture.scale)
-        guard picture.frame.contains(p) else { throw Problem(message: "That point is outside the window.") }
+        guard picture.frame.contains(p) else { throw Problem(message: "That point is outside the picture.") }
         var found: AXUIElement?
         AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(pid), Float(p.x), Float(p.y), &found)
         let spot = CGRect(x: p.x, y: p.y, width: 0, height: 0)
@@ -244,6 +319,22 @@ actor Screen {
         let it = describe(found)
         guard !it.secure, !hidden.contains(where: { $0.contains(p) }) else { throw Problem(message: "That’s a password field. Only the user can fill it in.") }
         return Item(element: found, role: it.role, label: it.label, secure: false, frame: spot)
+    }
+    /// A place to draw, in the latest picture's pixels. Without a picture, in the window's own points, as `look` gives them.
+    func area(_ x: Double, _ y: Double, _ w: Double, _ h: Double) throws -> CGRect {
+        guard let window = window(AXUIElementCreateApplication(pid)).map(frame), !window.isNull else { throw Problem(message: "The window is gone. Look again.") }
+        let from = picture?.frame ?? window, scale = picture?.scale ?? 1
+        let box = CGRect(x: from.minX + x / scale, y: from.minY + y / scale, width: max(0, w) / scale, height: max(0, h) / scale)
+        guard from.insetBy(dx: -1, dy: -1).contains(box.origin) else { throw Problem(message: "That place is outside the window.") }
+        return box.width > 0 ? box.intersection(from) : box
+    }
+    /// The window drawings belong to.
+    func base() -> (window: AXUIElement, frame: CGRect, pid: pid_t)? { window(AXUIElementCreateApplication(pid)).map { ($0, frame($0), pid) } }
+    /// Where that window and those items are now. Nil once the window has closed. An item scrolled out of sight has no place.
+    func follow(_ window: AXUIElement, _ owner: pid_t, _ items: [AXUIElement?]) -> (window: CGRect, shown: Bool, items: [CGRect?])? {
+        let area = frame(window)
+        guard !area.isNull, get(window, "AXMinimized") as? Bool != true else { return nil }
+        return (area, Self.uncovered(area, of: owner), items.map { e in e.map(frame).flatMap { $0.isNull || !$0.intersects(area) ? CGRect.null : $0 } })
     }
     func focused() -> Item? { element(AXUIElementCreateApplication(pid), "AXFocusedUIElement").map(describe) }
 
@@ -299,7 +390,8 @@ actor Screen {
         }
         if let home, hypot(home.x - at.x, home.y - at.y) > 3 { CGWarpMouseCursorPosition(home) }
     }
-    private func owns(_ p: CGPoint) -> Bool {
+    private func owns(_ p: CGPoint, by other: pid_t? = nil) -> Bool {
+        let pid = other ?? pid
         var found: AXUIElement?, owner: pid_t = 0
         guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &found) == .success, let found else { return false }
         AXUIElementGetPid(found, &owner)
@@ -475,7 +567,21 @@ actor Screen {
     /// Whether the user can see any of this app's window. Browsers stop updating a page that's fully covered.
     func inView() -> Bool {
         guard let area = window(AXUIElementCreateApplication(pid)).map(frame), !area.isNull else { return true } // can't tell
-        return [0.5, 0.25, 0.75].contains { owns(CGPoint(x: area.minX + area.width * $0, y: area.midY)) }
+        return Self.uncovered(area, of: pid)
+    }
+    /// Whether some of a window can be seen, from the order macOS stacks windows in. Asking what's at a point isn't enough:
+    /// a camera or video picture can belong to another process.
+    static func uncovered(_ area: CGRect, of owner: pid_t) -> Bool {
+        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let stack: [(owner: pid_t, box: CGRect)] = all.compactMap { w in
+            guard let p = w[kCGWindowOwnerPID as String] as? pid_t, p == owner || p != getpid(), (0...8).contains(w[kCGWindowLayer as String] as? Int ?? 99), w[kCGWindowAlpha as String] as? Double ?? 1 > 0.05,
+                  let d = w[kCGWindowBounds as String] as? NSDictionary, let box = CGRect(dictionaryRepresentation: d) else { return nil }
+            return (p, box)
+        }
+        return [(0.5, 0.5), (0.2, 0.5), (0.8, 0.5), (0.5, 0.15), (0.5, 0.85)].contains { x, y in
+            let p = CGPoint(x: area.minX + area.width * x, y: area.minY + area.height * y)
+            return stack.first { $0.box.contains(p) }?.owner == owner
+        }
     }
     /// A real turn of the wheel, about most of a page each time, with the pointer where it should scroll. Browsers ignore wheel events sent straight to them.
     func scroll(up: Bool, at it: Item?, times: Int) async throws {
@@ -626,6 +732,8 @@ extension Guard {
         must(Screen.pieces("Hi\nyou", all: false) == ["H", "i", "\n", "y", "o", "u"] && Screen.pieces(long, all: false).joined() == long && Screen.pieces(long, all: false).count < 90, "typing pieces")
         let terminal = kind(at: URL(filePath: "/System/Applications/Utilities/Terminal.app")), notes = kind(at: URL(filePath: "/System/Applications/Notes.app"))
         must(terminal.runsCommands && !terminal.keepsPasswords && !notes.runsCommands && !notes.keepsPasswords, "kinds of apps")
+        let calm = [UInt8](repeating: 100, count: 5760), noisy = calm.enumerated().map { UInt8($0.offset % 2 == 0 ? 106 : 95) }, moved = calm.enumerated().map { $0.offset < 15 ? UInt8(180) : 100 }
+        must(!Screen.differs(calm, noisy) && Screen.differs(calm, moved) && !Screen.differs([], calm), "noticing a change")
         must(normal("Shift + Command+Z") == "cmd+shift+z", "normal('Shift + Command+Z') == 'cmd+shif")
         must(isPrivate("1Password 8") && isPrivate("Ledger Wallet") && isHandsOff("iTerm2") && isHandsOff("Terminal") && isHandsOff("System Settings") && !isHandsOff("Mail"), "isPrivate('1Password 8') && isPrivate('L")
     }
@@ -641,12 +749,15 @@ extension Guard {
     private let step: (String) -> Void
     private let guide: Guide
     private let approve: (String, String) async -> Bool
+    private let question: (String, [String]) async -> String?
     private var current: NSRunningApplication?
     private var askedForPictures = false
     private var watched: Set<pid_t> = []    // apps the user has had in view during this request
     private var typed: [(item: Screen.Item, words: String)] = []
 
-    init(screen: Screen, front: NSRunningApplication?, hiddenApps: @escaping () -> Set<String>, guide: Guide, step: @escaping (String) -> Void, approve: @escaping (String, String) async -> Bool) {
+    init(screen: Screen, front: NSRunningApplication?, hiddenApps: @escaping () -> Set<String>, guide: Guide, step: @escaping (String) -> Void, approve: @escaping (String, String) async -> Bool,
+         question: @escaping (String, [String]) async -> String? = { _, _ in nil }) {
+        self.question = question
         self.screen = screen; self.front = front; self.hiddenApps = hiddenApps; self.guide = guide; self.step = step; self.approve = approve
     }
 
@@ -666,6 +777,20 @@ extension Guard {
                  ["text": ["type": "string"], "item": n, "replace": ["type": "boolean"]], ["text"]),
             tool("press", "Press a key or shortcut in the app, such as return, tab, escape, down, cmd+f.", ["keys": ["type": "string"], "lasting": lasting], ["keys"]),
             tool("scroll", "Scroll the window or an item, about a page at a time. For something far down a long list, use times, up to 10, or better, the page's own search.", ["direction": ["type": "string", "enum": ["up", "down"]], "item": n, "times": ["type": "integer"]], ["direction"]),
+            tool("ask_user", "Ask the user one short question on screen and wait for the answer. For what only they know, or when two things fit equally well. Not for permission, for what you can find out yourself, or to check in while something is going on.",
+                 ["question": ["type": "string"], "choices": ["type": "array", "items": ["type": "string"], "description": "Up to four likely answers, if there are any. They can always say something else"]], ["question"]),
+            tool("draw", "Draw on the user's screen, for whatever is clearer seen than said. Put any of the pieces together. Draws over the window you last looked at and moves with it, or on the bare screen if you haven't looked at one. Every call replaces what was drawn before, so send the whole set each time; an empty list clears it. It stays after you finish. Keep it light: one piece for each thing, with its words on it.",
+                 ["pieces": ["type": "array", "items": ["type": "object", "properties": [
+                    "kind": ["type": "string", "enum": Mark.Kind.allCases.map(\.rawValue), "description": "words: text at a place. box, circle: around something. arrow: points at something, or follows points. line: joins points, for paths, underlines, crossing out or shapes. card: a panel of rows with text as its title"],
+                    "text": ["type": "string", "description": "Short. Any piece can have it"],
+                    "item": ["type": "integer", "description": "What it's about: a number from the latest look. Better than x and y when there is one"],
+                    "x": ["type": "number", "description": "Otherwise where: the left edge of a box or circle, the middle of words, the point of an arrow. In the latest picture's pixels, or in look's across,down if you took no picture. A card without x and y finds a free place itself"], "y": ["type": "number"],
+                    "width": ["type": "number"], "height": ["type": "number"],
+                    "points": ["type": "array", "description": "For a line, or an arrow with a path: [across, down] pairs in order", "items": ["type": "array", "items": ["type": "number"]]],
+                    "rows": ["type": "array", "description": "For a card", "items": ["type": "object", "properties": ["text": ["type": "string"], "done": ["type": "boolean", "description": "Only for things to tick off"]], "required": ["text"]]],
+                    "color": ["type": "string", "enum": Mark.colors.keys.sorted(), "description": "Leave this out: the normal look is white words and Fen's own color for shapes. Only when the user asks for a color, or to tell right from wrong"]] as [String: Any], "required": ["kind"]] as [String: Any]]], ["pieces"]),
+            tool("watch", "Keep an eye on the window you last looked at, instead of looking again and again or asking the user to tell you. Gives up to six moments in one picture, in order. For places to draw at, look with picture.",
+                 ["seconds": ["type": "number", "description": "How long at most, 1 to 60"], "until_change": ["type": "boolean", "description": "Stop at the first movement of any kind. Without it, the watch still ends early when the window's words change"]], ["seconds"]),
         ]
     }()
 
@@ -674,7 +799,7 @@ extension Guard {
         guard let app = front, (try? pick(nil)) != nil else { return "The app in front is private" }
         guard AXIsProcessTrusted() else { return "In front: \(name(app)). Screen access is off: the user can turn it on in Fen's menu, under See and use apps" }
         let title = await screen.title(app.processIdentifier)
-        return "In front: \(name(app))" + (title.isEmpty ? "" : ", showing “\(title.prefix(120))”") + ". Screen access is on"
+        return "In front: \(name(app))" + (title.isEmpty ? "" : ", showing “\(title.prefix(120))”") + ". Screen access is on" + (guide.marks.isEmpty ? "" : ". What you drew before is still on the screen")
     }
 
     func call(_ tool: String, _ args: [String: Any]) async -> [String: Any] {
@@ -684,6 +809,14 @@ extension Guard {
         }
     }
     private func run(_ tool: String, _ args: [String: Any]) async throws -> [[String: Any]] {
+        func say(_ s: String) -> [[String: Any]] { [["type": "text", "text": s]] }
+        if tool == "ask_user" {
+            let q = (args["question"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !q.isEmpty else { throw Screen.Problem(message: "Say what to ask.") }
+            let said = await question(String(q.prefix(240)), (args["choices"] as? [String] ?? []).filter { !$0.isEmpty }.prefix(4).map { String($0.prefix(60)) })
+            try Task.checkCancellation()
+            return say(said.map { "The user answered: “\($0)”" } ?? "No answer. Stop here, and say what you still need to know.")
+        }
         guard AXIsProcessTrusted() else {
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
             throw Screen.Problem(message: "macOS hasn’t allowed this yet. Tell the user to turn on Fen in System Settings › Privacy & Security › Accessibility, then ask again. Stop here.")
@@ -698,16 +831,30 @@ extension Guard {
             // Keep the numbers when a picture of one item is wanted.
             var out = try await see(app, all: args["all"] as? Bool ?? false, changes: part != nil)
             if part != nil || args["picture"] as? Bool == true {
-                guard CGPreflightScreenCaptureAccess() else {
-                    if !askedForPictures { askedForPictures = true; CGRequestScreenCaptureAccess() }
-                    out.append(["type": "text", "text": "No picture: that permission is off. Carry on with the text above if it's enough. Only if it isn't, tell the user to turn on Pictures in Fen's menu, under Access, then reopen Fen."])
-                    return out
-                }
+                guard canPicture() else { return out + say("No picture: that permission is off. Carry on with the text above if it's enough. Only if it isn't, \(Self.howToAllow)") }
                 out.append(["type": "image", "data": try await screen.photograph(of: part).base64EncodedString(), "mimeType": "image/jpeg"])
             }
             return out
         }
+        if tool == "draw", current == nil { return say(try await draw(args["pieces"] as? [[String: Any]] ?? [], over: nil)) }
         guard let app = current, !app.isTerminated else { throw Screen.Problem(message: "Look first.") }
+        if tool == "draw" { return say(try await draw(args["pieces"] as? [[String: Any]] ?? [], over: app)) }
+        if tool == "watch" {
+            _ = try pick(nil) // still allowed?
+            let seconds = max(1, min(60, (args["seconds"] as? NSNumber)?.doubleValue ?? 5)), until = args["until_change"] as? Bool ?? false
+            step("Watching \(name(app))")
+            if canPicture() {
+                let film = try await screen.film(seconds, untilChange: until)
+                return say(film.changed ? "Something changed." : "Nothing much changed.") + [["type": "image", "data": film.picture.base64EncodedString(), "mimeType": "image/jpeg"]]
+            }
+            // Without pictures, the words can still be watched.
+            let end = Date.now.addingTimeInterval(seconds)
+            while true {
+                try await Task.sleep(for: .milliseconds(700))
+                let now = try await see(app, changes: true)
+                if (now[0]["text"] as? String)?.hasSuffix("Nothing visible changed.") != true || Date.now >= end { return now + say("(Words only: pictures are off.)") }
+            }
+        }
         guard !Guard.isHandsOff(app) else { throw Screen.Problem(message: "\(name(app)) can be read but not controlled.") }
         guide.ghost(true)
         defer { guide.outline(nil) } // however this ends, the box goes with it
@@ -766,6 +913,54 @@ extension Guard {
         try await Task.sleep(for: .milliseconds(250))
         // Show the result straight away, which saves a round trip.
         return try await see(app, changes: true)
+    }
+    private static let howToAllow = "tell the user to turn on “Look at pictures” in Fen's menu, under Access, then quit and reopen Fen."
+    private func canPicture() -> Bool {
+        if CGPreflightScreenCaptureAccess() { return true }
+        if !askedForPictures { askedForPictures = true; CGRequestScreenCaptureAccess() }
+        return false
+    }
+    private func draw(_ raw: [[String: Any]], over app: NSRunningApplication?) async throws -> String {
+        guard !raw.isEmpty else { guide.wipe(); return "Cleared." }
+        let base = app == nil ? nil : await screen.base()
+        guard app == nil || base != nil else { throw Screen.Problem(message: "The window is gone. Look again.") }
+        let area = base?.frame ?? Guide.screenArea(at: guide.dot), display = Guide.screenArea(at: CGPoint(x: area.midX, y: area.midY))
+        /// A place the model gave, on the screen.
+        func place(_ x: Double, _ y: Double, _ w: Double = 0, _ h: Double = 0) async throws -> CGRect {
+            if base != nil { return try await screen.area(x, y, w, h) }
+            return CGRect(x: area.minX + x, y: area.minY + y, width: max(0, w), height: max(0, h)).intersection(area)
+        }
+        func number(_ m: [String: Any], _ k: String) -> Double? { (m[k] as? NSNumber)?.doubleValue }
+        var marks: [Mark] = [], items: [AXUIElement?] = []
+        for (i, m) in raw.prefix(40).enumerated() {
+            guard let kind = (m["kind"] as? String).flatMap(Mark.Kind.init) else { throw Screen.Problem(message: "Each piece needs a kind: \(Mark.Kind.allCases.map(\.rawValue).joined(separator: ", ")).") }
+            var mark = Mark(id: i, kind: kind, text: String((m["text"] as? String ?? "").prefix(200)), color: (m["color"] as? String).flatMap { Mark.colors[$0] }), item: AXUIElement?
+            mark.rows = (m["rows"] as? [[String: Any]] ?? []).prefix(16).map { .init(text: String(($0["text"] as? String ?? "").prefix(200)), done: $0["done"] as? Bool) }
+            for p in (m["points"] as? [[NSNumber]] ?? []).prefix(200) where p.count == 2 { mark.points.append(try await place(p[0].doubleValue, p[1].doubleValue).origin) }
+            if mark.points.count > 1, [.line, .arrow].contains(kind) {
+                let xs = mark.points.map(\.x), ys = mark.points.map(\.y)
+                mark.box = CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+            } else if kind == .line { throw Screen.Problem(message: "A line needs at least two points.") }
+            else if let n = (m["item"] as? NSNumber)?.intValue, kind != .card, base != nil {
+                let it = try await screen.item(n)
+                mark.box = it.frame; item = it.element; mark.points = []
+            } else if let x = number(m, "x"), let y = number(m, "y") {
+                mark.box = try await place(x, y, number(m, "width") ?? 0, number(m, "height") ?? 0); mark.points = []
+            } else if kind == .card { mark.box = Mark.corner(mark.room, of: area, on: display) }
+            else { throw Screen.Problem(message: "Say where: an item, x and y, or points.") }
+            guard ![.words, .card].contains(kind) || !mark.text.isEmpty || !mark.rows.isEmpty else { throw Screen.Problem(message: "That piece needs text.") }
+            if [.box, .circle].contains(kind), mark.box.width < 2 { mark.box = mark.box.insetBy(dx: -18, dy: -18) } // only a point was given
+            marks.append(mark); items.append(item)
+        }
+        step("Drawing")
+        let eyes = screen, first = marks
+        guide.draw(first) {
+            guard let base else { return (first, true) } // on the bare screen, it stays put
+            guard let now = await eyes.follow(base.window, base.pid, items) else { return nil }
+            let dx = now.window.minX - base.frame.minX, dy = now.window.minY - base.frame.minY
+            return (zip(first, now.items).map { m, place in var n = m.moved(dx, dy); if let place { n.box = place }; return n }, now.shown)
+        }
+        return "Drawn. The user can see it."
     }
     private func warned(_ args: [String: Any]) async -> Bool { args["lasting"] as? Bool == true ? await screen.foreign() : false }
     /// If the user has gone to another window, wait for them to come back rather than pulling them away. An app they haven't had in view yet is brought forward.

@@ -111,6 +111,7 @@ struct MenuPanel: View {
         case .listening: "Listening"
         case .working: "Working"
         case .ask: "Waiting for your OK"
+        case .question: "Has a question for you"
         default: me.listening ? "Listening" : me.brains.connected.contains(me.brains.provider) ? "Ready" : "Connect a model to start"
         }
     }
