@@ -77,7 +77,7 @@ import SwiftUI
     func touch() {
         let m = Self.here(), size = Self.bubbleSize
         let corner = CGPoint(x: onLeft ? dot.x + 30 : dot.x - 30 - size.width, y: low ? dot.y + 32 - size.height : dot.y - 32)
-        let onDot = !ghosted && (carried || hypot(m.x - dot.x, m.y - dot.y) < 29)
+        let onDot = !ghosted && pen == nil && (carried || hypot(m.x - dot.x, m.y - dot.y) < 29)
         let onBubble = !ghosted && !carried && bubbleBox.offsetBy(dx: corner.x, dy: corner.y).contains(m)
         if body?.ignoresMouseEvents != !onDot { body?.ignoresMouseEvents = !onDot }
         if bubble?.ignoresMouseEvents != !onBubble { bubble?.ignoresMouseEvents = !onBubble }
@@ -117,12 +117,20 @@ import SwiftUI
     var screen: CGRect { Self.screen(at: origin).map(Self.area) ?? .zero }
     static func screenArea(at p: CGPoint) -> CGRect { screen(at: p).map(area) ?? .zero }
 
+    private(set) var drawn: Set<Int> = []   // the pieces Fen has got to
+    private(set) var pen: CGPoint?          // where it's drawing
+    @ObservationIgnored private var hand: Task<Void, Never>?
+
     /// Replaces what's drawn. `follow` says where it all is by now, or nil once the window has gone.
     func draw(_ new: [Mark], follow: @escaping () async -> (marks: [Mark], shown: Bool)?) {
-        following?.cancel()
+        following?.cancel(); hand?.cancel()
         func bring() { if let b = marks.first(where: { !$0.box.isNull })?.box { cover(CGPoint(x: b.midX, y: b.midY)) } }
-        withAnimation(.spring(duration: 0.35, bounce: 0.25)) { marks = new; marksShown = true }
+        // What's only reworded or nudged changes where it is. Fen goes to the rest.
+        let kept = new.filter { n in drawn.contains(n.id) && marks.contains { $0.id == n.id && $0.kind == n.kind && $0.points.count == n.points.count && hypot($0.box.midX - n.box.midX, $0.box.midY - n.box.midY) < 60 } }.map(\.id)
+        withAnimation(.spring(duration: 0.35, bounce: 0.25)) { marks = new; marksShown = true; drawn = Set(kept) }
         bring()
+        let fresh = new.filter { !kept.contains($0.id) && !$0.box.isNull }
+        if fresh.isEmpty || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { withAnimation(.easeOut(duration: 0.2)) { drawn = Set(new.map(\.id)) }; pen = nil } else { hand = Task { await visit(fresh) } }
         following = Task {
             var missed = 0
             while !Task.isCancelled {
@@ -136,8 +144,30 @@ import SwiftUI
             }
         }
     }
+    /// Fen goes to each piece and draws it, then back to where it was. A lot of pieces go faster.
+    private func visit(_ pieces: [Mark]) async {
+        let haste = min(1, 5 / Double(pieces.count)), (words, tails) = Mark.layout(marks, on: screen)
+        defer { if !Task.isCancelled { pen = nil; wake() } }
+        for m in pieces {
+            let path = m.path(from: tails[m.id])
+            pen = path.first ?? words[m.id].map { CGPoint(x: $0.midX, y: $0.maxY) } ?? CGPoint(x: m.box.midX, y: m.box.maxY)
+            wake()
+            guard (try? await Task.sleep(for: .seconds(0.34 * haste))) != nil else { return }
+            taps += 1
+            Sound.click.play()
+            _ = withAnimation(.spring(duration: 0.35, bounce: 0.35)) { drawn.insert(m.id) }
+            let time = m.time, began = Date.now
+            while !path.isEmpty, Date.now.timeIntervalSince(began) < time {
+                pen = Mark.along(path, Date.now.timeIntervalSince(began) / time)
+                guard (try? await Task.sleep(for: .milliseconds(12))) != nil else { return }
+            }
+            guard (try? await Task.sleep(for: .seconds(0.16 * haste))) != nil else { return }
+        }
+    }
     func wipe() {
-        following?.cancel()
+        following?.cancel(); hand?.cancel()
+        if pen != nil { pen = nil; wake() }
+        drawn = []
         guard !marks.isEmpty else { return }
         withAnimation(.easeOut(duration: 0.2)) { marks = [] }
         if !helping, target == nil { hideLayer() }
@@ -243,7 +273,7 @@ import SwiftUI
                     moved = CGVector(dx: m.x - mouse.x, dy: m.y - mouse.y)
                     if m != mouse { mouse = m }
                 }
-                let goal = !helping ? spot : caret.map { CGPoint(x: $0.maxX + 28, y: $0.maxY + 24) }
+                let goal = !helping ? pen.map { CGPoint(x: $0.x + 26, y: $0.y + 34) } ?? spot : caret.map { CGPoint(x: $0.maxX + 28, y: $0.maxY + 24) }
                     ?? (pulling ? CGPoint(x: mouse.x + heading.dx * 47, y: mouse.y + heading.dy * 47) : CGPoint(x: mouse.x + 34, y: mouse.y + 36))
                 var next: CGPoint
                 if pulling {
@@ -261,7 +291,7 @@ import SwiftUI
                 if hypot(next.x - dot.x, next.y - dot.y) > 0.02 { dot = next; arrange() }
                 let tilt = max(-24, min(24, speed.dx * 0.03))
                 if abs(tilt - lean) > 0.2 { lean += (tilt - lean) * min(1, dt * 18) }
-                if !helping, !carried, hypot(goal.x - dot.x, goal.y - dot.y) < 0.6, hypot(speed.dx, speed.dy) < 6 {
+                if !helping, !carried, pen == nil, hypot(goal.x - dot.x, goal.y - dot.y) < 0.6, hypot(speed.dx, speed.dy) < 6 {
                     dot = spot; lean = 0; speed = .zero
                     arrange()
                     touch()
@@ -281,8 +311,9 @@ struct DotBody: View {
 
     var body: some View {
         let side = g.strokes.isMultiple(of: 2) ? 7.0 : -7.0, press = g.caret == nil ? 0.0 : 1.0
-        let steady = g.pulling || g.caret != nil || g.carried
-        Dot(size: 64, look: me.look, phase: steady ? .rest : me.phase, level: me.listening ? me.levels.last ?? 0 : 0, alive: !steady && !me.dark, gaze: me.gaze, asleep: me.dozing && !steady, effort: g.pulling || g.caret != nil, work: me.work, sad: me.upset, hobby: steady ? nil : me.hobby)
+        let steady = g.pulling || g.caret != nil || g.carried || g.pen != nil
+        let waiting = me.waiting && !steady
+        Dot(size: 64, look: me.look, phase: steady || waiting ? .rest : me.phase, level: me.listening ? me.levels.last ?? 0 : 0, alive: !steady && !me.dark, gaze: me.gaze, asleep: me.dozing && !steady, effort: g.pulling || g.caret != nil || g.pen != nil, work: me.work, sad: me.upset, hobby: steady ? nil : waiting ? .knit : me.hobby)
             .rotationEffect(.degrees(g.lean), anchor: g.carried ? .top : .center)
             .scaleEffect(g.carried ? 1.12 : 1)
             .keyframeAnimator(initialValue: 1.0, trigger: g.taps) { v, s in v.scaleEffect(x: 2 - s, y: s, anchor: .bottom) } keyframes: { _ in
@@ -325,7 +356,7 @@ struct GuideLayer: View {
         let tint = me.look.color, m = at(g.mouse), d = at(g.dot)
         ZStack(alignment: .topLeading) {
             Color.clear
-            if g.marksShown { Marks(marks: g.marks, tint: tint, screen: g.screen) }
+            if g.marksShown { Marks(marks: g.marks, drawn: g.drawn, tint: tint, screen: g.screen) }
             if let box = g.target {
                 let r = min(12, box.height / 2 + 4)
                 RoundedRectangle(cornerRadius: r, style: .continuous).fill(tint.opacity(g.caret == nil ? 0.12 : 0.04))

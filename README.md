@@ -109,7 +109,7 @@ If Fen can't hear you, turn on Dictation in System Settings › Keyboard. It nee
 - Fen has no server. Speech is turned into text on your Mac.
 - What you say, and what Fen reads to do the job, goes to the model you picked. With Ollama, it stays on your Mac.
 - API keys are kept in your Mac's keychain.
-- Pictures are off until you turn them on under **Access**. When Fen looks at a window, a camera view included, that picture goes to the model you chose. With Claude, a copy may stay in Claude Code's own history on your Mac.
+- Pictures are off until you turn them on under **Access**. When Fen looks at a window, a camera view included, that picture goes to the model you chose. From version 0.9.5, Fen deletes the copies Claude Code keeps on your Mac after each request.
 - About once a day, Fen asks GitHub for its newest version number. Nothing about you is sent, and it never installs anything by itself. Turn it off under **Access**.
 - Password fields and password managers are never read. You can hide other apps under **Access**.
 - Fen is early software that controls your computer, and models make mistakes. Read what it asks before you press Allow. The word list that decides when to ask is English; in other languages it also relies on the model's own warning.

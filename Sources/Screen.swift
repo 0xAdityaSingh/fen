@@ -788,7 +788,7 @@ extension Guard {
                     "width": ["type": "number"], "height": ["type": "number"],
                     "points": ["type": "array", "description": "For a line, or an arrow with a path: [across, down] pairs in order", "items": ["type": "array", "items": ["type": "number"]]],
                     "rows": ["type": "array", "description": "For a card", "items": ["type": "object", "properties": ["text": ["type": "string"], "done": ["type": "boolean", "description": "Only for things to tick off"]], "required": ["text"]]],
-                    "color": ["type": "string", "enum": Mark.colors.keys.sorted(), "description": "Leave this out: the normal look is white words and Fen's own color for shapes. Only when the user asks for a color, or to tell right from wrong"]] as [String: Any], "required": ["kind"]] as [String: Any]]], ["pieces"]),
+                    "color": ["type": "string", "enum": Mark.colors.keys.sorted(), "description": "Leave this out: the normal look is white words and Fen's own color for shapes. Only when the user asks for a color, or to tell right from wrong with shapes and ticks. Phrases stay white, so they can be read"]] as [String: Any], "required": ["kind"]] as [String: Any]]], ["pieces"]),
             tool("watch", "Keep an eye on the window you last looked at, instead of looking again and again or asking the user to tell you. Gives up to six moments in one picture, in order. For places to draw at, look with picture.",
                  ["seconds": ["type": "number", "description": "How long at most, 1 to 60"], "until_change": ["type": "boolean", "description": "Stop at the first movement of any kind. Without it, the watch still ends early when the window's words change"]], ["seconds"]),
         ]

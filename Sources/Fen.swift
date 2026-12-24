@@ -383,6 +383,7 @@ enum Guard {
         file("Read", "/Users/x/.aws/credentials", .never); file("Read", "\(t)/in/a.txt", .allow); file("Read", NSHomeDirectory() + "/.zshrc", .ask); file("Read", "/etc/hosts", .ask)
         file("Write", "\(t)/fresh.txt", .allow); file("Write", "\(t)/in/a.txt", .ask); file("Write", "\(t)/sneaky/x", .ask); file("Edit", "\(t)/in/a.txt", .allow); file("Other", "", .ask)
 
+        must(Assistant.patience(.working, "Watching Mail")! < 1 && Assistant.patience(.working, "Paused until you’re back in Mail")! < 1 && Assistant.patience(.working, "Thinking")! > 3 && Assistant.patience(.question, "")! > 5 && Assistant.patience(.reply, "Hi") == nil && Assistant.patience(.listening, "") == nil, "patience")
         must(Shortcut.target("Open my Downloads folder.") == .folder("downloads") && Shortcut.target("please open Safari") == .named("safari"), "shortcuts")
         must(Shortcut.target("open Safari and search for cats") == nil && Shortcut.target("what's open") == nil, "shortcuts")
         let apps = [["google chrome"], ["system settings"], ["notes"], ["android studio"], ["visual studio code"], ["code url handler"]]
@@ -443,6 +444,55 @@ enum Shortcut {
 }
 
 // MARK: - Claude
+
+/// Claude Code keeps its own history, with every picture in it. Fen takes the pictures out again and leaves the words.
+enum Tidy {
+    /// Fen's own conversations: they're stored by the folder they were started in, and nobody else starts any there.
+    private static let folder = URL.homeDirectory.appending(path: ".claude/projects")
+        .appending(path: String(URL.applicationSupportDirectory.appending(path: "Dot").path.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "-" }))
+
+    /// One conversation, or every one of them.
+    static func pictures(in session: String? = nil, folder: URL = folder) {
+        let files = FileManager.default, all = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        for url in all where session == nil || url.deletingPathExtension().lastPathComponent == session {
+            if url.pathExtension == "jsonl" { clean(url); continue }
+            let kept = url.appending(path: "tool-results")
+            for f in (try? files.contentsOfDirectory(at: kept, includingPropertiesForKeys: nil)) ?? [] where ["jpg", "jpeg", "png"].contains(f.pathExtension.lowercased()) { try? files.removeItem(at: f) }
+        }
+    }
+    private static func clean(_ url: URL) {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.range(of: Data("\"base64\"".utf8)) != nil else { return }
+        var out = Data(capacity: data.count / 4)
+        for line in data.split(separator: UInt8(ascii: "\n")) {
+            if line.range(of: Data("\"base64\"".utf8)) != nil, let o = try? JSONSerialization.jsonObject(with: Data(line)), let slim = try? JSONSerialization.data(withJSONObject: without(o), options: .withoutEscapingSlashes) { out += slim } else { out += line }
+            out.append(UInt8(ascii: "\n"))
+        }
+        try? out.write(to: url, options: .atomic)
+    }
+    /// The same thing with a few words where each picture was.
+    static func without(_ o: Any) -> Any {
+        if let list = o as? [Any] { return list.map(without) }
+        guard let d = o as? [String: Any] else { return o }
+        if d["type"] as? String == "image", (d["source"] as? [String: Any])?["type"] as? String == "base64" { return ["type": "text", "text": "(a picture, since deleted)"] }
+        var out = d.mapValues(without)
+        if d["base64"] is String { out["base64"] = "" } // a picture opened as a file
+        return out
+    }
+    static func check() {
+        let box = FileManager.default.temporaryDirectory.appending(path: "fen-tidy-\(UUID().uuidString)"), kept = box.appending(path: "a/tool-results")
+        defer { try? FileManager.default.removeItem(at: box) }
+        try! FileManager.default.createDirectory(at: kept, withIntermediateDirectories: true)
+        let line = #"{"n":1,"message":{"content":[{"type":"image","source":{"type":"base64","data":"AAAA"}},{"type":"text","text":"hi"}]}}"# + "\n" + #"{"n":2}"# + "\n"
+        for n in ["a", "b"] { try! Data(line.utf8).write(to: box.appending(path: n + ".jsonl")) }
+        for n in ["x.jpg", "notes.txt"] { try! Data("x".utf8).write(to: kept.appending(path: n)) }
+        pictures(in: "a", folder: box)
+        func read(_ n: String) -> String { try! String(contentsOf: box.appending(path: n + ".jsonl"), encoding: .utf8) }
+        Guard.must(!read("a").contains("AAAA") && read("a").contains("\"hi\"") && read("a").hasSuffix("{\"n\":2}\n") && read("b") == line, "taking pictures out of one conversation")
+        Guard.must((try? FileManager.default.contentsOfDirectory(atPath: kept.path)) == ["notes.txt"], "deleting picture files")
+        pictures(folder: box)
+        Guard.must(!read("b").contains("AAAA"), "taking pictures out of all")
+    }
+}
 
 /// Runs a request through the installed Claude Code, using the plan the user is signed in to.
 /// Every command it wants to run comes back here first.
@@ -525,23 +575,39 @@ struct Claude {
     }
     /// Started while the user is still talking, which saves about half a second. Nothing is sent until there's a request.
     @MainActor private static var spare: Line?
-    @MainActor static func warm(name: String, model: String, session: String?) { cool(); spare = try? Line(arguments(name, model, session)) }
-    @MainActor static func cool() { if let p = spare?.process, p.isRunning { p.terminate() }; spare = nil }
+    @MainActor static func warm(name: String, model: String, session: String?) {
+        cool()
+        warming = Task { await tidying?.value; if !Task.isCancelled { spare = try? Line(arguments(name, model, session)) } }
+    }
+    @MainActor private static var warming: Task<Void, Never>?
+    /// Pictures are taken out once a request is over, and before the next one opens the same conversation.
+    @MainActor private static var tidying: Task<Void, Never>?
+    @MainActor private static func tidy(_ session: String?, after p: Process) {
+        guard let session else { return }
+        tidying = Task.detached(priority: .userInitiated) {
+            for _ in 0..<40 where p.isRunning { try? await Task.sleep(for: .milliseconds(50)) } // it writes its last lines on the way out
+            Tidy.pictures(in: session)
+        }
+    }
+    @MainActor static func cool() { warming?.cancel(); warming = nil; if let p = spare?.process, p.isRunning { p.terminate() }; spare = nil }
 
     @MainActor func run(_ text: String) async throws -> String {
         let arguments = Self.arguments(name, model, session)
+        await Self.warming?.value
+        await Self.tidying?.value
         // Left waiting too long, Claude Code gives up on the screen tools, so only a recent one will do.
         if let s = Self.spare, s.arguments != arguments || !s.process.isRunning || Date.now.timeIntervalSince(s.began) > 20 { Self.cool() }
         try Task.checkCancellation()
         let line = try Self.spare ?? Line(arguments), p = line.process
+        var current = session
         Self.spare = nil
         return try await withTaskCancellationHandler {
-            defer { if p.isRunning { p.terminate() } }
+            defer { if p.isRunning { p.terminate() }; Self.tidy(current, after: p) }
             let note = await hands.whereabouts()
             try line.send(["type": "user", "message": ["role": "user", "content": "(\(note))\n\n" + text]])
             for try await said in line.output.fileHandleForReading.bytes.lines {
                 guard let m = try? JSONSerialization.jsonObject(with: Data(said.utf8)) as? [String: Any] else { continue }
-                if let id = m["session_id"] as? String { onSession(id) }
+                if let id = m["session_id"] as? String { current = id; onSession(id) }
                 switch m["type"] as? String {
                 case "control_request":
                     guard let id = m["request_id"] as? String, let ask = m["request"] as? [String: Any] else { continue }
@@ -667,6 +733,8 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
     func beginTour() { if listening || busy { end() }; tour = .hello }
     func nextStep() { withAnimation(.spring(duration: 0.35, bounce: 0.15)) { tour = tour?.next } }
     func endTour() { tour = nil; Sound.done.play(); flash("I’m right here when you need me.") }
+    private(set) var waiting = false        // nothing for it to do just now, so it knits
+    @ObservationIgnored private var patience: Task<Void, Never>?
     private(set) var upset = false          // the last job didn't work out
     var work: Work { caption == "Thinking" ? .thinking : caption.hasPrefix("Looking") || caption.hasPrefix("Read") || caption.hasPrefix("Search") ? .looking : .doing }
     var shown = UserDefaults.standard.object(forKey: "shown") as? Bool ?? true { didSet { UserDefaults.standard.set(shown, forKey: "shown"); onShown() } }
@@ -700,7 +768,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             MainActor.assumeIsolated { if let app, app.processIdentifier != getpid() { self?.front = app } }
         }
-        voice.onPartial = { [weak self] text in guard let self else { return }; stayAwake(); if phase == .question { asked?.heard = text } else if !busy { show(.listening, text) } }
+        voice.onPartial = { [weak self] text in guard let self else { return }; stayAwake(); if phase == .question { asked?.heard = text; wait(.question, "") } else if !busy { show(.listening, text) } }
         voice.onSaid = { [weak self] in self?.said($0) }
         voice.onLevel = { [weak self] in guard let self else { return }; levels.removeFirst(); levels.append($0) }
         voice.onProblem = { [weak self] text in guard let self else { return }; listening = false; idle?.cancel(); if !busy { Sound.oops.play(); flash(text, upset: true) } }
@@ -719,9 +787,25 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
 
     private func show(_ p: Phase, _ text: String = "") {
         withAnimation(.spring(duration: 0.38, bounce: 0.16)) { phase = p; caption = text }
+        wait(p, text)
         if p != .working { guide.park() } // stay put, so its bubble can be read and clicked
         stir()
         onShown()
+    }
+    /// How long before it gets its knitting out: at once when it's waiting for something to happen, a bit later when a step or the user is taking a while.
+    nonisolated static func patience(_ p: Phase, _ text: String) -> Double? {
+        switch p {
+        case .working: text.hasPrefix("Watching") || text.hasPrefix("Paused") ? 0.6 : 6
+        case .ask, .question: 10
+        default: nil
+        }
+    }
+    private func wait(_ p: Phase, _ text: String) {
+        patience?.cancel()
+        // Still waiting for the same kind of thing: carry on with the same scarf.
+        if waiting, (Self.patience(p, text) ?? 9) > 1 { waiting = false }
+        guard !waiting, let delay = Self.patience(p, text) else { return }
+        patience = Task { try? await Task.sleep(for: .seconds(delay)); if !Task.isCancelled { withAnimation(.spring(duration: 0.45, bounce: 0.35)) { waiting = true } } }
     }
     /// Awake now. Left alone, it finds something to do, and sleeps in between.
     func stir() {
@@ -765,6 +849,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
         self.upset = upset
         show(.reply, text)
         job = Task {
+            while guide.pen != nil, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) } // it can't be read until Fen has finished drawing
             try? await Task.sleep(for: .seconds(max(2.2, Double(text.count) / 14)))
             for _ in 0..<75 where guide.underMouse && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(400)) } // still being read, or copied; half a minute at most
             guard !Task.isCancelled else { return }
@@ -1268,7 +1353,8 @@ struct Bubble: View {
         if me.guide.carried { return false }
         return switch me.phase {
         case .rest: me.hovering || me.tour != nil || me.news != nil
-        case .working: !me.guide.helping // its hands are doing the talking
+        case .working: !me.guide.helping && me.guide.pen == nil // its hands are doing the talking
+        case .reply: me.guide.pen == nil
         default: true
         }
     }
@@ -1357,13 +1443,19 @@ struct Bubble: View {
 private struct Asking: View {
     let me: Assistant, question: Assistant.Question
     @State private var typed = ""
+    @State private var picked: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             Text(question.text).font(.system(size: 14, weight: .semibold)).lineSpacing(2).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 2)
             ForEach(question.choices, id: \.self) { c in
-                Button { question.answer(c) } label: {
+                Button {
+                    guard picked == nil else { return }
+                    withAnimation(.easeOut(duration: 0.12)) { picked = c }
+                    Sound.click.play()
+                    Task { try? await Task.sleep(for: .milliseconds(320)); question.answer(c) } // long enough to see it light up
+                } label: {
                     Text(c).font(.system(size: 13, weight: .medium)).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(.white.opacity(0.13), in: .rect(cornerRadius: 11, style: .continuous)).contentShape(.rect)
+                        .foregroundStyle(picked == c ? Color(0x141416) : .white).background(picked == c ? me.look.color : .white.opacity(0.13), in: .rect(cornerRadius: 11, style: .continuous)).contentShape(.rect)
                 }
                 .buttonStyle(.plain)
             }
@@ -1420,6 +1512,7 @@ final class BodyHost: NSHostingView<DotBody> {
         me.onShown = { [weak self] in self?.show() }
         me.stir()
         Task { await me.brains.refresh() }
+        Task.detached(priority: .utility) { Tidy.pictures() } // any left by an older version, or a quit halfway
         me.updates.watch { [weak self] in self?.me.tell($0) }
         place()
         NotificationCenter.default.addObserver(self, selector: #selector(place), name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -1495,6 +1588,7 @@ final class BodyHost: NSHostingView<DotBody> {
             for s in [Sound.listen, .rest, .click, .ask, .done, .oops] { Guard.must((NSSound(data: s.wav)?.duration ?? 0) > 0.3, "sound \(s)") }
             Updates.check()
             Mark.check()
+            Tidy.check()
             Guard.check()
             exit(0)
         }

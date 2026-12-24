@@ -59,7 +59,7 @@ struct Mark: Identifiable, Equatable {
             if m.kind == .card { tries = [at(b.minX, b.minY)] }
             else if m.kind == .arrow, let p = m.points.first { tries = [at(p.x - r.width / 2, p.y + 6), at(p.x - r.width / 2, p.y - r.height - 6), at(p.x + 8, p.y - r.height / 2), at(p.x - r.width - 8, p.y - r.height / 2)] }
             else if b.width < 1, b.height < 1 { tries = [at(b.midX - r.width / 2, b.midY - r.height / 2), above, below, right, left] } // a point: right there
-            else { tries = [above, below, right, left] }
+            else { tries = m.kind == .circle ? [right, left, above, below] : [above, below, right, left] } // a ring is mostly round something written, with more of it above
             out[m.id] = tries.first { t in free(t) && (b.width < 1 || !t.intersects(b)) && !others.contains { $0.intersects(t) } } ?? tries.first(where: free) ?? tries[0]
         }
         return (out, tails)
@@ -70,7 +70,42 @@ struct Mark: Identifiable, Equatable {
         return CGRect(x: beside ? window.maxX + 14 : window.maxX - size.width - 18, y: window.minY + 54, width: size.width, height: size.height)
     }
 
+    /// How long its lines take to draw.
+    var time: Double {
+        if points.count > 1 { return min(1.6, 0.35 + Self.length(points) / 700) }
+        return [.box, .circle, .arrow].contains(kind) ? 0.42 : 0
+    }
+    /// The way the pen goes, so Fen can go with it.
+    func path(from tail: CGPoint?) -> [CGPoint] {
+        if points.count > 1 { return points }
+        switch kind {
+        case .arrow: return tail.map { [$0, CGPoint(x: box.midX, y: box.midY)] } ?? []
+        case .circle:
+            let w = box.width / 2 + max(8, box.width * 0.12), h = box.height / 2 + max(8, box.height * 0.12)
+            return (0...24).map { (n: Int) -> CGPoint in let a = Double(n) / 24 * 2 * .pi; return CGPoint(x: box.midX + cos(a) * w, y: box.midY + sin(a) * h) }
+        case .box: return [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY), CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY), CGPoint(x: box.minX, y: box.minY)]
+        default: return []
+        }
+    }
+    static func length(_ p: [CGPoint]) -> Double {
+        var all = 0.0
+        for (a, b) in zip(p, p.dropFirst()) { all += Double(hypot(b.x - a.x, b.y - a.y)) }
+        return all
+    }
+    /// The point some of the way along, from 0 to 1.
+    static func along(_ p: [CGPoint], _ k: Double) -> CGPoint {
+        var left = length(p) * max(0, min(1, k))
+        for (a, b) in zip(p, p.dropFirst()) {
+            let d = hypot(b.x - a.x, b.y - a.y)
+            if left <= d, d > 0 { return CGPoint(x: a.x + (b.x - a.x) * left / d, y: a.y + (b.y - a.y) * left / d) }
+            left -= d
+        }
+        return p.last ?? .zero
+    }
+
     static func check() {
+        let bend = [CGPoint.zero, CGPoint(x: 10, y: 0), CGPoint(x: 10, y: 30)]
+        Guard.must(along(bend, 0) == .zero && along(bend, 0.25) == CGPoint(x: 10, y: 0) && along(bend, 0.5) == CGPoint(x: 10, y: 10) && along(bend, 1) == bend[2], "along a line")
         let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
         for kind in [Kind.box, .arrow] {
             let put = layout((0..<4).map { Mark(id: $0, kind: kind, text: "A fairly long label \($0)", box: CGRect(x: 300 + $0 * 44, y: 300, width: 36, height: 30)) }, on: screen).words
@@ -88,17 +123,17 @@ struct Mark: Identifiable, Equatable {
 
 /// Everything drawn, on the see-through layer that covers the screen.
 struct Marks: View {
-    let marks: [Mark], tint: Color, screen: CGRect
+    let marks: [Mark], drawn: Set<Int>, tint: Color, screen: CGRect
     private func at(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - screen.minX, y: p.y - screen.minY) }
 
     var body: some View {
         let (words, tails) = Mark.layout(marks, on: screen)
         // Every line first, so none of them crosses the words.
         ForEach(marks) { m in
-            if !m.box.isNull { Sketch(mark: m.moved(-screen.minX, -screen.minY), from: at(tails[m.id] ?? .zero), tint: m.color ?? tint) }
+            if !m.box.isNull, drawn.contains(m.id) { Sketch(mark: m.moved(-screen.minX, -screen.minY), from: at(tails[m.id] ?? .zero), tint: m.color ?? tint) }
         }
         ForEach(marks) { m in
-            if let w = words[m.id] { Words(mark: m, tint: tint).frame(width: w.width, height: w.height).position(at(CGPoint(x: w.midX, y: w.midY))).transition(.scale(scale: 0.7).combined(with: .opacity)) }
+            if drawn.contains(m.id), let w = words[m.id] { Words(mark: m, tint: tint).frame(width: w.width, height: w.height).position(at(CGPoint(x: w.midX, y: w.midY))).transition(.scale(scale: 0.7).combined(with: .opacity)) }
         }
     }
 }
@@ -139,7 +174,7 @@ private struct Sketch: View {
             path.trim(from: 0, to: done).stroke(.black.opacity(0.28), style: .init(lineWidth: 6, lineCap: .round, lineJoin: .round)) // so it shows on any background
             path.trim(from: 0, to: done).stroke(tint, style: style)
         }
-        .onAppear { withAnimation(calm ? nil : .easeInOut(duration: 0.45)) { done = 1 } }
+        .onAppear { withAnimation(calm ? nil : .linear(duration: mark.time)) { done = 1 } }
     }
 }
 
