@@ -8,7 +8,7 @@ A little helper that lives on your Mac. Say what you want, and Fen takes the mou
 
 - **Hands-free.** Press <kbd>Control</kbd> <kbd>Space</kbd> and talk. No button to hold.
 - **Real actions.** Opens apps and folders, runs commands, reads the window in front of you, clicks and types.
-- **Asks when it matters.** It checks with you before it sends, buys or deletes something.
+- **Asks when it matters.** Before it sends, buys or deletes something, it shows you exactly what and waits for your OK.
 - **Your choice of model.** Claude, ChatGPT, OpenAI, Gemini, OpenRouter, or Ollama on your own Mac.
 - **Nine characters**, from a fox to a frog. Left alone, they knit, read, drink tea, listen to music, blow bubbles and nap.
 

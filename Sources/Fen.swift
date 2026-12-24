@@ -1019,6 +1019,35 @@ private struct Poke: ViewModifier {
 
 // MARK: - The speech bubble
 
+/// Your voice as a thread in the character's color. What you've just said starts in the middle and ripples out to the ends.
+struct VoiceLine: View {
+    var levels: [Double], color: Color
+    @Environment(\.accessibilityReduceMotion) private var calm
+
+    /// How loud it was `ago` readings back, softened so the line never jerks.
+    private func loud(_ ago: Double) -> Double {
+        func at(_ i: Int) -> Double { levels[max(0, min(levels.count - 1, levels.count - 1 - i))] }
+        func soft(_ i: Int) -> Double { (at(i - 1) + 2 * at(i) + at(i + 1)) / 4 }
+        let i = Int(ago)
+        return soft(i) + (soft(i + 1) - soft(i)) * (ago - Double(i))
+    }
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: calm)) { time in
+            Canvas { c, box in
+                let t = calm ? 0 : time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000), reach = box.height / 2 - 1.5, waves = box.width / 6
+                var line = Path()
+                for i in 0...90 {
+                    let v = Double(i) / 90, height = 0.05 + 0.95 * min(1, loud(abs(v - 0.5) * 22) * 1.5) // never quite still, so you can tell it's listening
+                    let y = reach * height * sin(.pi * v) * sin(v * waves - t * 13) * (0.7 + 0.3 * sin(v * 11 + t * 5))
+                    let p = CGPoint(x: 1.5 + v * (box.width - 3), y: box.height / 2 + y)
+                    if i == 0 { line.move(to: p) } else { line.addLine(to: p) }
+                }
+                c.stroke(line, with: .color(color), style: .init(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+            }
+        }
+    }
+}
+
 /// Beside Fen, and only when there's something to say.
 struct Bubble: View {
     let me: Assistant
@@ -1104,14 +1133,8 @@ struct Bubble: View {
         Text(text).font(.system(size: 13, weight: .medium)).lineSpacing(2).lineLimit(7).truncationMode(.head)
             .frame(maxWidth: 300, alignment: .leading).fixedSize(horizontal: text.count < 42, vertical: true)
     }
-    /// The last couple of seconds of the microphone.
     private var wave: some View {
-        HStack(spacing: 2.5) {
-            ForEach(me.levels.indices, id: \.self) { i in
-                Capsule().fill(.white.opacity(0.35 + 0.65 * min(1, me.levels[i] * 2))).frame(width: 2.5, height: 3 + 19 * me.levels[i])
-            }
-        }
-        .frame(height: 24).animation(.linear(duration: 0.08), value: me.levels).accessibilityHidden(true)
+        VoiceLine(levels: me.levels, color: me.look.color).frame(width: me.caption.isEmpty ? 108 : nil, height: 24).accessibilityHidden(true)
     }
     private var stop: some View {
         Button { me.end() } label: {

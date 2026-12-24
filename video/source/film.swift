@@ -14,7 +14,7 @@ final class Files: NSObject, WKURLSchemeHandler {
         if url.path == "/face" {
             var q: [String: Double] = [:], who = "fen"
             for i in c.queryItems ?? [] { if i.name == "who" { who = i.value! } else { q[i.name] = Double(i.value!) } }
-            let f = Face(open: q["open"] ?? 1, gaze: .init(width: q["gx"] ?? 0, height: q["gy"] ?? 0), joy: q["joy"] ?? 0, brow: q["brow"] ?? 0, sway: q["sway"] ?? 0)
+            let f = Face(open: q["open"] ?? 1, gaze: .init(width: q["gx"] ?? 0, height: q["gy"] ?? 0), joy: q["joy"] ?? 0, asleep: q["asleep"] ?? 0, brow: q["brow"] ?? 0, sway: q["sway"] ?? 0)
             data = NSBitmapImageRep(cgImage: Studio.shared!.photograph(Look(character: .init(rawValue: who)!), f, pixels: Int(q["px"]!))!).tiffRepresentation!; type = "image/tiff"
         } else {
             data = (try? Data(contentsOf: root.appendingPathComponent(url.path))) ?? Data()
@@ -37,7 +37,7 @@ final class Files: NSObject, WKURLSchemeHandler {
         let conf = WKWebViewConfiguration(); conf.setURLSchemeHandler(Files(here), forURLScheme: "fen")
         let v = WKWebView(frame: .init(x: 0, y: 0, width: 1920, height: 1080), configuration: conf)
         let win = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false); win.contentView = v
-        v.load(URLRequest(url: URL(string: "fen://film/film.html")!))
+        v.load(URLRequest(url: URL(string: "fen://film/" + (ProcessInfo.processInfo.environment["PAGE"] ?? "film.html"))!))
         while (try? await v.evaluateJavaScript("window.READY===true")) as? Bool != true { try await Task.sleep(for: .milliseconds(100)) }
         func frame(_ t: Double) async throws -> CGImage {
             _ = try await v.callAsyncJavaScript("await window.renderAt(t); return 1", arguments: ["t": t], contentWorld: .page)

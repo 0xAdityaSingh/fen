@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Fen, a little helper for your Mac</title>
-<meta name="description" content="Say what you want. Fen takes the mouse, clicks, types and gets it done on your Mac, and asks before anything that matters.">
-<meta property="og:title" content="Meet Fen."><meta property="og:description" content="A little helper for your Mac. Say it. It’s done."><meta property="og:image" content="https://0xadityasingh.github.io/fen/share.jpg"><meta name="twitter:card" content="summary_large_image">
+<meta name="description" content="Say what you want. Fen takes the mouse, clicks, types and gets it done on your Mac, and asks before anything that matters. The rest of the time, it knits.">
+<meta property="og:title" content="Meet Fen."><meta property="og:description" content="It lives on your Mac, does things when you call, and has hobbies when you don’t."><meta property="og:image" content="https://0xadityasingh.github.io/fen/share.jpg"><meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="icon.png">
 <style>
 :root{--accent:#F2803F;--ink:#18211F;--soft:#4B5B57;--paper:#F6F6F2;--card:#fff;--line:#18211f1f;--sky1:#F0EFE6;--sky2:#C9D8CE;--h1:#B5C9BE;--h2:#8FACA1;--h3:#638A80;--h4:#3F665E;--coal:#141416;color-scheme:light}
@@ -32,7 +32,8 @@ section{padding:104px 0 0}.lead{color:var(--soft);font-size:20px;max-width:34em;
 .asks{display:grid;grid-template-columns:1fr 1fr;gap:64px;align-items:center}
 .stage{display:flex;align-items:center;justify-content:center;gap:4px;min-height:260px}.mini{width:150px;height:150px;flex:none;transition:transform .3s}
 .bub{background:var(--coal);color:#fff;border:1px solid #ffffff29;border-radius:24px;padding:18px;width:290px;font-size:15px}
-.bub strong{font-size:17px;font-weight:620}.bub code{display:block;background:#ffffff16;border-radius:12px;padding:10px 13px;margin:12px 0;font:13px ui-monospace,monospace;color:#ffffffcc}
+.bub strong{font-size:17px;font-weight:620}.bub code{display:block;background:#ffffff16;border-radius:12px;padding:10px 13px;margin:12px 0;font:13px ui-monospace,monospace;color:#ffffffcc;white-space:pre-wrap;min-height:58px}
+.ear{display:flex;align-items:center;gap:6px;margin-top:36px}.ear .mini{width:120px;height:120px}.ear .bub{width:min(330px,100% - 126px);padding:16px 20px 12px;font-size:17px;font-weight:550}.ear canvas{display:block;width:100%;height:34px;margin-top:6px}.ear+.say{margin-top:32px}
 .bub div{display:flex;gap:8px}.bub button{flex:1;border:0;border-radius:99px;height:40px;font:inherit;font-weight:600;font-size:15px;line-height:1.1;background:#ffffff21;color:#fff;cursor:pointer}.bub button+button{background:#fff;color:var(--coal)}
 .faces{display:grid;grid-template-columns:repeat(9,1fr);gap:10px;margin-top:40px}.faces button{border:0;background:var(--card);border-radius:20px;padding:10px 4px 12px;font:inherit;font-weight:500;font-size:15px;line-height:1.1;color:var(--soft);cursor:pointer;box-shadow:inset 0 0 0 1px var(--line)}
 .faces img{display:block;width:100%;height:auto}.faces [aria-pressed=true]{box-shadow:inset 0 0 0 2.5px var(--accent);color:var(--ink)}
@@ -49,11 +50,13 @@ footer{margin-top:112px;padding:30px 0 44px;border-top:1px solid var(--line);col
 <svg viewBox="0 0 1600 520" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><path fill="var(--h1)" d="M0 150C200 70 380 90 560 135S960 60 1160 90 1460 150 1600 90V520H0Z"/><path fill="var(--h2)" d="M0 250C260 180 420 230 700 250S1200 170 1600 230V520H0Z"/><path fill="var(--h3)" d="M0 360C300 300 620 360 860 350S1380 290 1600 340V520H0Z"/><path fill="var(--h4)" d="M0 460C300 420 700 470 1000 448S1400 420 1600 446V520H0Z"/><g stroke="var(--h4)" stroke-width="5" stroke-linecap="round" fill="none"><path d="M190 490Q196 370 182 300M230 490Q232 390 250 330M160 490Q156 410 140 366M1390 490Q1394 370 1410 290M1430 490Q1430 390 1422 340"/><path stroke-width="13" d="M182 296V262M250 326V292M1410 286V252M1422 336V302"/></g></svg>
 <button class="fen" aria-label="Say hello to Fen"><i></i></button></header>
 <main>
-<div class="film" id="film"><div class="in"><h2>Say it. It’s done.</h2><video controls playsinline preload="none" poster="poster.jpg" src="fen.mp4"></video><small>An animated film, not a screen recording. Real tasks take longer, because Fen thinks between steps. Gmail and WhatsApp belong to their owners, and Fen isn’t affiliated with them.</small></div></div>
+<div class="film" id="film"><div class="in"><h2>Say it. It’s done.</h2><video controls playsinline preload="none" poster="poster.jpg?v=3" src="fen.mp4?v=3"></video><small>An animated film, not a screen recording. Real tasks take longer, because Fen thinks between steps. Gmail, WhatsApp and X belong to their owners, and Fen isn’t affiliated with them.</small></div></div>
 <section><div class="in"><h2>Just talk to it</h2><p class="lead">Press Control and Space, and say it. No button to hold. Press again when you’re finished, or type in the menu bar instead.</p>
-<ul class="say"><li><b>Open my Downloads</b><span>The folder opens straight away.</span></li><li><b>Draft an email to Sam about Friday</b><span>In the Gmail tab you already have open, Fen clicks Compose, fills it in, and leaves it for you to send.</span></li><li><b>What’s this error on my screen?</b><span>Fen reads the window in front of you and explains it.</span></li><li><b>Put these screenshots in a folder</b><span>It moves the files, and asks first if anything would be overwritten or deleted.</span></li></ul></div></section>
-<section><div class="in asks"><div><h2>You get the last word</h2><p class="lead">Fen gets on with the small things. Before it sends, buys or deletes something, it stops and asks. Press Escape twice to stop it at any time.</p></div>
-<div class="stage"><div class="bub"><strong id="q">Click Send?</strong><code id="w">In Mail</code><div><button id="no">Don’t</button><button id="yes">Allow</button></div></div><i class="mini" id="mini" aria-hidden="true"></i></div></div></section>
+<div class="ear" aria-hidden="true"><i class="mini" id="ear"></i><div class="bub"><span id="heard">Open my Downloads</span><canvas id="voice" width="520" height="56"></canvas></div></div>
+<ul class="say"><li><b>Open my Downloads</b><span>The folder opens straight away.</span></li><li><b>Draft an email to Sam about Friday</b><span>In the Gmail tab you already have open, Fen clicks Compose, fills it in, and leaves it for you to send.</span></li><li><b>What was my last post?</b><span>It opens your profile on X, reads it, and tells you.</span></li><li><b>What’s this error on my screen?</b><span>Fen reads the window in front of you and explains it.</span></li><li><b>Put these screenshots in a folder</b><span>It moves the files, and asks first if anything would be overwritten or deleted.</span></li></ul></div></section>
+<section><div class="in asks"><div><h2>You get the last word</h2><p class="lead">Fen gets on with the small things. Before it sends, buys or deletes something, it shows you exactly what and asks. Press Escape twice to stop it at any time.</p></div>
+<div class="stage"><div class="bub"><strong id="q">Click “Send”?</strong><code id="w">In WhatsApp: Mum
+“Happy birthday! Calling you tonight”</code><div><button id="no">Don’t</button><button id="yes">Allow</button></div></div><i class="mini" id="mini" aria-hidden="true"></i></div></div></section>
 <section><div class="in"><h2>Nine faces. Pick yours.</h2><p class="lead">Each one listens, thinks, worries and naps in its own way. Give it a name too.</p><div class="faces" id="faces"></div></div></section>
 <section><div class="in"><h2>It has a life of its own</h2><p class="lead">Leave Fen alone for a bit and it finds something to do, with naps in between. Come close and it puts everything away, ready to help.</p><div class="hob">
 <figure><picture><source srcset="hobbies/knit-still.webp" media="(prefers-reduced-motion:reduce)"><img src="hobbies/knit.webp" width="360" height="360" loading="lazy" alt="Fen knitting an orange and cream scarf"></picture><figcaption><b>Knitting</b>A scarf, one stripe at a time.</figcaption></figure>
@@ -75,18 +78,24 @@ cd fen
 <footer><div class="in"><a href="https://github.com/0xAdityaSingh/fen">Source code on GitHub</a></div></footer>
 <script>
 const $=s=>document.querySelector(s),NAMES={fen:['Fen','#F2803F'],bao:['Bao','#7FA66A'],hoot:['Hoot','#DDA04C'],bruno:['Bruno','#C38F5A'],clover:['Clover','#E79A9C'],onyx:['Onyx','#8C90A8'],lotl:['Lotl','#F08A98'],koa:['Koa','#7E9DC2'],pond:['Pond','#79B067']};
-const hero=$('.fen'),big=$('.fen i'),mini=$('#mini'),calm=matchMedia('(prefers-reduced-motion:reduce)').matches;let who='fen',mood=null,look=[3,2],mm=[3,1];
+const hero=$('.fen'),big=$('.fen i'),mini=$('#mini'),ear=$('#ear'),calm=matchMedia('(prefers-reduced-motion:reduce)').matches;let who='fen',mood=null,look=[3,2],mm=[3,1];
 const at=(el,x,y)=>el.style.backgroundPosition=`${x/6*100}% ${y/5*100}%`;
-const paint=()=>{mood===null?at(big,...look):at(big,mood,5);at(mini,...mm)};
-const wear=n=>{const im=new Image();im.onload=()=>{who=n;for(const e of[big,mini])e.style.backgroundImage=`url(faces/${n}.webp)`;document.documentElement.style.setProperty('--accent',NAMES[n][1]);document.querySelectorAll('.faces button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.n==n));paint()};im.src=`faces/${n}.webp`};
+const paint=()=>{mood===null?at(big,...look):at(big,mood,5);at(mini,...mm);at(ear,4,1)};
+const wear=n=>{const im=new Image();im.onload=()=>{who=n;for(const e of[big,mini,ear])e.style.backgroundImage=`url(faces/${n}.webp)`;document.documentElement.style.setProperty('--accent',NAMES[n][1]);document.querySelectorAll('.faces button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.n==n));paint();document.dispatchEvent(new Event('worn'))};im.src=`faces/${n}.webp`};
 $('#faces').innerHTML=Object.entries(NAMES).map(([n,[t]])=>`<button data-n="${n}" aria-pressed="${n=='fen'}"><img src="faces/${n}-small.webp" width="110" height="110" alt="" loading="lazy">${t}</button>`).join('');
 $('#faces').onclick=e=>{const b=e.target.closest('button');if(b){wear(b.dataset.n);joy()}};
 addEventListener('pointermove',e=>{if(calm)return;const r=hero.getBoundingClientRect(),f=(v,n)=>Math.round((Math.max(-1,Math.min(1,v))+1)/2*n);look=[f((e.clientX-r.x-r.width/2)/500,6),f((e.clientY-r.y-r.height/2)/380,4)];const m=mini.getBoundingClientRect();mm=[f((e.clientX-m.x-75)/400,6),f((e.clientY-m.y-75)/300,4)];paint()});
 let back;const joy=()=>{mood=2;paint();hero.classList.remove('hop');void hero.offsetWidth;hero.classList.add('hop');clearTimeout(back);back=setTimeout(()=>{mood=null;paint()},1100)};hero.onclick=joy;
 if(!calm)setInterval(()=>{if(mood!==null)return;[[1,0],[0,50],[1,130],[null,180]].forEach(([m,d])=>setTimeout(()=>{if(mood===2)return;mood=m;paint()},d))},3800);
-const ASK=[['Click Send?','In Mail'],['Press return?','In WhatsApp'],['Click Delete?','In Photos']];let n=0;
+const ASK=[['Click “Send”?','In WhatsApp: Mum\n“Happy birthday! Calling you tonight”'],['Click “Place order”?','In Safari: Checkout'],['Click “Delete”?','In Photos']];let n=0;
 const answer=ok=>{mm=ok?[2,5]:[3,4];at(mini,...mm);mini.style.transform=ok&&!calm?'translateY(-14px)':'';$('#q').textContent=ok?'Done.':'Okay, I won’t.';setTimeout(()=>{n=(n+1)%ASK.length;$('#q').textContent=ASK[n][0];$('#w').textContent=ASK[n][1];mini.style.transform='';mm=[2,1];paint()},1300)};
 $('#yes').onclick=()=>answer(true);$('#no').onclick=()=>answer(false);
 document.querySelectorAll('.cmd').forEach(c=>{const b=document.createElement('button');b.textContent='Copy';b.onclick=async()=>{try{await navigator.clipboard.writeText(c.querySelector('pre').textContent);b.textContent='Copied'}catch{b.textContent='Select it'}setTimeout(()=>b.textContent='Copy',1500)};c.append(b)});
+// The voice line, as the app draws it: loudness starts in the middle and ripples outwards.
+{const cv=$('#voice'),x=cv.getContext('2d'),heard=$('#heard'),SAY=['Open my Downloads','Draft an email to Sam','What was my last post?','Will it rain tomorrow?'];let seen=false,from=0;
+const loud=t=>{const p=t%4.2;return p>2.3?0:Math.sin(Math.PI*p/2.3)**.5*(.35+.65*Math.abs(Math.sin(t*4.3)*Math.sin(t*2.1+1)))};
+const line=t=>{const w=cv.width,h=cv.height;x.clearRect(0,0,w,h);x.beginPath();for(let i=0;i<=120;i++){const v=i/120,a=.05+.95*loud(Math.max(0,t-Math.abs(v-.5)*1.1));x.lineTo(4+v*(w-8),h/2+(h/2-5)*a*Math.sin(Math.PI*v)*Math.sin(v*44-t*13)*(.7+.3*Math.sin(v*11+t*5)))}x.strokeStyle=getComputedStyle(document.documentElement).getPropertyValue('--accent');x.lineWidth=5;x.lineCap=x.lineJoin='round';x.stroke()};
+const tick=n=>{if(!seen)return;const t=(n-from)/1000,s=SAY[Math.floor(t/4.2)%SAY.length].split(' '),k=Math.min(s.length,1+Math.floor((t%4.2)/2.1*s.length)),said=s.slice(0,k).join(' ');if(heard.textContent!=said)heard.textContent=said;line(t);requestAnimationFrame(tick)};
+line(1);document.addEventListener('worn',()=>line(1));if(!calm)new IntersectionObserver(([e])=>{if(e.isIntersecting&&!seen){seen=true;from=performance.now();requestAnimationFrame(tick)}else if(!e.isIntersecting)seen=false}).observe(cv)}
 wear('fen');
 </script></body></html>
