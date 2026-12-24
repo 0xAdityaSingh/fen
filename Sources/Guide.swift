@@ -152,7 +152,7 @@ import SwiftUI
         }
         try await Task.sleep(for: .milliseconds(calm ? 20 : 110))
     }
-    func tap() { taps += 1 }
+    func tap() { taps += 1; Sound.click.play() }
 
     /// One key press: Fen sits by the text cursor and the letter pops out of it.
     func typed(_ piece: String, at box: CGRect) {
@@ -246,7 +246,7 @@ struct DotBody: View {
     var body: some View {
         let side = g.strokes.isMultiple(of: 2) ? 7.0 : -7.0, press = g.caret == nil ? 0.0 : 1.0
         let steady = g.pulling || g.caret != nil || g.carried
-        Dot(size: 64, look: me.look, phase: steady ? .rest : me.phase, level: me.listening ? me.levels.last ?? 0 : 0, alive: !steady, gaze: me.gaze, asleep: me.dozing && !steady, effort: g.pulling || g.caret != nil)
+        Dot(size: 64, look: me.look, phase: steady ? .rest : me.phase, level: me.listening ? me.levels.last ?? 0 : 0, alive: !steady, gaze: me.gaze, asleep: me.dozing && !steady, effort: g.pulling || g.caret != nil, work: me.work, sad: me.upset, hobby: steady ? nil : me.hobby)
             .rotationEffect(.degrees(g.lean), anchor: g.carried ? .top : .center)
             .scaleEffect(g.carried ? 1.12 : 1)
             .keyframeAnimator(initialValue: 1.0, trigger: g.taps) { v, s in v.scaleEffect(x: 2 - s, y: s, anchor: .bottom) } keyframes: { _ in

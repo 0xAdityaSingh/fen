@@ -10,7 +10,7 @@ A little helper that lives on your Mac. Say what you want, and Fen takes the mou
 - **Real actions.** Opens apps and folders, runs commands, reads the window in front of you, clicks and types.
 - **Asks when it matters.** It checks with you before it sends, buys or deletes something.
 - **Your choice of model.** Claude, ChatGPT, OpenAI, Gemini, OpenRouter, or Ollama on your own Mac.
-- **Nine characters**, from a fox to a frog.
+- **Nine characters**, from a fox to a frog. Left alone, they knit, read, drink tea, listen to music, blow bubbles and nap.
 
 ## Install
 
@@ -59,6 +59,7 @@ To update, run `git pull && ./build.sh`, then open Fen again.
 | Type instead | Click Fen in the menu bar |
 | Stop what it's doing | <kbd>Esc</kbd> twice |
 | Move it | Drag it |
+| Turn sounds off | Menu bar, then **Sounds** |
 | Change its look or name | Menu bar, then **Appearance** |
 
 If Fen can't hear you, turn on Dictation in System Settings › Keyboard. It needs your Mac's own speech recognition.
@@ -89,6 +90,7 @@ build.sh     builds, signs and checks Fen.app
 | `Models.swift`, `ChatGPT.swift` | The other models |
 | `Menu.swift` | The menu bar panel |
 | `Characters.swift` | Draws the nine characters |
+| `Hobbies.swift`, `Sounds.swift` | What it does when left alone, and its little noises |
 
 Some inner names still say "Dot", the app's first name. macOS ties permissions and settings to them.
 

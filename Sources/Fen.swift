@@ -530,7 +530,11 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
     var hovering = false { didSet { if hovering { stir() } } }
     private(set) var gaze = CGSize.zero
     private(set) var dozing = false
+    private(set) var hobby: Hobby?
+    private(set) var upset = false          // the last job didn't work out
+    var work: Work { caption == "Thinking" ? .thinking : caption.hasPrefix("Looking") || caption.hasPrefix("Read") || caption.hasPrefix("Search") ? .looking : .doing }
     var shown = UserDefaults.standard.object(forKey: "shown") as? Bool ?? true { didSet { UserDefaults.standard.set(shown, forKey: "shown"); onShown() } }
+    var sounds = Sound.on { didSet { Sound.on = sounds; Sound.done.play() } }
     @ObservationIgnored var onShown: () -> Void = {}
     @ObservationIgnored private var nap: Task<Void, Never>?
     @ObservationIgnored private var looked = Date.distantPast
@@ -560,7 +564,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
         voice.onPartial = { [weak self] text in guard let self else { return }; stayAwake(); if !busy { show(.listening, text) } }
         voice.onSaid = { [weak self] in self?.said($0) }
         voice.onLevel = { [weak self] in guard let self else { return }; levels.removeFirst(); levels.append($0) }
-        voice.onProblem = { [weak self] text in guard let self else { return }; listening = false; idle?.cancel(); if !busy { flash(text) } }
+        voice.onProblem = { [weak self] text in guard let self else { return }; listening = false; idle?.cancel(); if !busy { Sound.oops.play(); flash(text, upset: true) } }
     }
     var busy: Bool { phase == .working || phase == .ask }
 
@@ -573,11 +577,31 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
         stir()
         onShown()
     }
-    /// Awake now; asleep after a quiet minute.
+    /// Awake now. Left alone, it finds something to do, and sleeps in between.
     func stir() {
         nap?.cancel()
         if dozing { dozing = false }
-        nap = Task { try? await Task.sleep(for: .seconds(60)); if !Task.isCancelled, phase == .rest { dozing = true; gaze = .zero } }
+        if hobby != nil { withAnimation(.spring(duration: 0.3)) { hobby = nil } }
+        nap = Task {
+            @MainActor func wait(_ seconds: Double) async -> Bool { try? await Task.sleep(for: .seconds(seconds)); let quiet = phase == .rest; return quiet && !Task.isCancelled }
+            var last: Hobby?
+            guard await wait(20) else { return }
+            while true {
+                // Saving power, or hidden: just sleep.
+                if shown, !ProcessInfo.processInfo.isLowPowerModeEnabled {
+                    for _ in 0..<2 {
+                        let pick = Hobby.allCases.filter { $0 != last }.randomElement()
+                        last = pick; dozing = false; gaze = .zero
+                        withAnimation(.spring(duration: 0.45, bounce: 0.35)) { hobby = pick }
+                        guard await wait(.random(in: 30...45)) else { return }
+                        withAnimation(.spring(duration: 0.3)) { hobby = nil }
+                        guard await wait(6) else { return }
+                    }
+                }
+                dozing = true; gaze = .zero
+                guard await wait(.random(in: 240...420)) else { return }
+            }
+        }
     }
     /// Eyes on the mouse. A sleeping Fen stirs only when it comes close.
     func watch(_ m: CGPoint) {
@@ -585,12 +609,13 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
         guard phase == .rest, !guide.carried else { return }
         let dx = m.x - guide.dot.x, dy = m.y - guide.dot.y, far = hypot(dx, dy), near = far < 40
         if near != hovering { hovering = near }
-        guard !dozing, Date.now.timeIntervalSince(looked) > 0.3 else { return } // a glance now and then reads the same and costs far less
+        guard !dozing, hobby == nil, Date.now.timeIntervalSince(looked) > 0.3 else { return } // a glance now and then reads the same and costs far less
         let pull = min(1, far / 140) / max(far, 1), new = CGSize(width: dx * pull, height: dy * pull)
         if abs(new.width - gaze.width) + abs(new.height - gaze.height) > 0.3 { looked = .now; gaze = new }
     }
     /// Show a message long enough to read, then go back to listening or resting.
-    private func flash(_ text: String) {
+    private func flash(_ text: String, upset: Bool = false) {
+        self.upset = upset
         show(.reply, text)
         job = Task {
             try? await Task.sleep(for: .seconds(max(2.2, Double(text.count) / 14)))
@@ -604,10 +629,12 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
         listening = true
         levels = levels.map { _ in 0 }
         show(.listening)
+        Sound.listen.play()
         voice.start()
         stayAwake()
     }
     func end() {
+        if listening || busy { Sound.rest.play() }
         voice.stop()
         listening = false
         idle?.cancel()
@@ -645,7 +672,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
     }
     func ask(_ text: String) {
         job?.cancel()
-        if let opened = Shortcut.run(text) { return flash(opened) }
+        if let opened = Shortcut.run(text) { Sound.done.play(); return flash(opened) }
         // After a break, start fresh: old screens would only cost more and confuse.
         if Date.now.timeIntervalSince(lastUsed) > 600 { forget() }
         lastUsed = .now
@@ -654,7 +681,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
         job = Task {
             defer { if !Task.isCancelled { guide.park() } }
             defer { if !Task.isCancelled, !busy { stopWatchingEscape() } }
-            var answer: String
+            var answer: String, ending = Sound.done
             do {
                 let hands = Hands(screen: screen, front: front, hiddenApps: { self.hiddenApps }, guide: guide, step: { self.show(.working, $0) }, approve: { await self.approve($0, $1) })
                 if brains.provider == .claude {
@@ -666,11 +693,12 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
                                              onStep: { self.show(.working, $0) }, approve: { await self.approve($0, $1) }, hands: hands)
                     answer = brains.provider == .chatgpt ? try await brains.chatgpt.run(text, with: agent) : try await agent.run(text)
                 }
-            } catch { answer = (error as? Claude.Failure)?.message ?? "Something went wrong. Try again" }
+            } catch { answer = (error as? Claude.Failure)?.message ?? "Something went wrong. Try again"; ending = .oops }
             guard !Task.isCancelled else { return }
             if listening { stayAwake() }
             if let next { self.next = nil; return ask(next) }
-            flash(answer)
+            ending.play()
+            flash(answer, upset: ending == .oops)
         }
     }
     /// Esc twice stops it from any app. Keys are watched only while it works.
@@ -693,6 +721,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
                 done.resume(returning: yes)
             }
             show(.ask)
+            Sound.ask.play()
         }
         if !Task.isCancelled { show(.working, "Thinking") }
         return yes
@@ -701,6 +730,11 @@ enum Phase: Equatable { case rest, listening, working, reply, ask }
 }
 
 // MARK: - The dot
+
+/// Little acts. Which one is up to chance, so it doesn't get old.
+enum Trick: CaseIterable { case stretch, spin, wiggle, sneeze, peek, dance, nod, bounce }
+/// What it's busy with, which changes how it looks while working.
+enum Work { case thinking, looking, doing }
 
 struct Dot: View {
     var size: CGFloat
@@ -712,9 +746,14 @@ struct Dot: View {
     var asleep = false
     var pokable = false
     var effort = false          // pulling or typing
+    var work = Work.doing
+    var sad = false             // the reply is bad news
+    var hobby: Hobby?
     @State private var pose = Pose()
     @State private var blink = false
     @State private var pokes = 0
+    @State private var slept = false
+    @State private var last: Trick?
     @Environment(\.accessibilityReduceMotion) private var calm
 
     /// Everything that moves, in fractions of its size.
@@ -723,22 +762,31 @@ struct Dot: View {
         var eyes = CGSize.zero
         var happy = false
         var talk = 0.0          // a little bob for each word
+        var turn = 0.0          // all the way round, about its middle
+        var slide = 0.0
+        var lids = 1.0          // 0 shut, more than 1 wide
+        var brow = 0.0
+        var yawning = false     // not quite asleep yet
     }
 
     var body: some View {
         let hear = calm || phase != .listening ? 0 : level
         Creature(size: size, look: look, face: face(hear))
+            .overlay { if look.character != .pond { headphones } }
+            .background { if look.character == .pond { headphones } } // a frog's eyes are on top
             .animation(.spring(duration: 0.3, bounce: 0.2), value: phase)
             .animation(.easeOut(duration: 0.07), value: blink).animation(.easeInOut(duration: 0.4), value: asleep).animation(.easeOut(duration: 0.18), value: gaze)
             // It stands on the ground: squashing and stretching keep the feet still.
             .scaleEffect(x: pose.wide * (1 - hear * 0.08), y: pose.tall * (1 + hear * 0.24 + pose.talk * 0.07), anchor: .bottom)
+            .rotationEffect(.degrees(pose.turn))
             .rotationEffect(.degrees(pose.tilt), anchor: .bottom)
-            .offset(y: -pose.lift * size)
+            .offset(x: pose.slide * size, y: -pose.lift * size)
             .animation(.spring(duration: 0.16, bounce: 0.3), value: hear)
+            .overlay { if let hobby { Prop(hobby: hobby, color: look.color, size: size).id(hobby).transition(.scale(scale: 0.3).combined(with: .opacity)) } }
             .contentShape(.rect)
             .modifier(Poke(on: pokable && alive && phase == .rest) { pokes += 1 })
             .accessibilityHidden(true)
-            .task(id: [AnyHashable(phase), AnyHashable(alive), AnyHashable(calm), AnyHashable(pokes), AnyHashable(asleep)]) { if alive { await live() } }
+            .task(id: [AnyHashable(phase), AnyHashable(alive), AnyHashable(calm), AnyHashable(pokes), AnyHashable(asleep), AnyHashable(work), AnyHashable(hobby)]) { if alive { await live() } }
             .task(id: alive) {
                 guard alive else { return }
                 while await rest(.random(in: 1.8...4.5)) {
@@ -749,6 +797,10 @@ struct Dot: View {
             }
     }
 
+    @ViewBuilder private var headphones: some View {
+        if hobby == .music { Headphones(color: look.color, size: size).transition(.scale(scale: 0.6).combined(with: .opacity)) }
+    }
+
     // MARK: Moves
 
     private func rest(_ seconds: Double) async -> Bool { (try? await Task.sleep(for: .seconds(seconds))) != nil }
@@ -756,7 +808,7 @@ struct Dot: View {
     private func go(_ seconds: Double, _ animation: Animation, _ change: (inout Pose) -> Void) async -> Bool {
         var next = pose
         change(&next)
-        if calm { next.lift = 0; next.wide = 1; next.tall = 1; next.tilt = 0 } // reduced motion keeps the expressions only
+        if calm { next.lift = 0; next.wide = 1; next.tall = 1; next.tilt = 0; next.turn = 0; next.slide = 0 } // reduced motion keeps the expressions only
         withAnimation(calm ? nil : animation) { pose = next }
         return await rest(seconds)
     }
@@ -767,21 +819,130 @@ struct Dot: View {
               await go(0.08, .easeOut(duration: 0.08), { $0.wide = 1.14; $0.tall = 0.84 }) else { return false }
         return await go(0.22, .spring(duration: 0.3, bounce: 0.5)) { $0.wide = 1; $0.tall = 1 }
     }
+    /// One of these, but not the same one twice running.
+    private func any(_ some: [Trick]) async -> Bool {
+        let t = some.filter { $0 != last }.randomElement() ?? some[0]
+        last = t
+        return await act(t)
+    }
+    private func act(_ t: Trick) async -> Bool {
+        let soft = Animation.spring(duration: 0.4, bounce: 0.3), quick = Animation.easeInOut(duration: 0.1)
+        switch t {
+        case .stretch:
+            guard await go(0.25, .easeInOut(duration: 0.25), { $0.wide = 1.12; $0.tall = 0.84; $0.lids = 0.5 }),
+                  await go(0.9, .easeOut(duration: 0.45), { $0.wide = 0.86; $0.tall = 1.24; $0.happy = true; $0.tilt = -4 }),
+                  await go(0.4, soft, { $0.wide = 1; $0.tall = 1; $0.tilt = 0; $0.happy = false; $0.lids = 1 }) else { return false }
+            return true
+        case .spin:
+            let side: Double = Bool.random() ? 1 : -1
+            guard await go(0.16, .easeOut(duration: 0.16), { $0.wide = 1.18; $0.tall = 0.76 }),
+                  await go(0.42, .easeInOut(duration: 0.42), { $0.wide = 1; $0.tall = 1; $0.lift = 0.26; $0.turn = 360 * side; $0.happy = true }) else { pose.turn = 0; return false }
+            pose.turn = 0 // the same as a full circle
+            guard await go(0.12, .easeIn(duration: 0.12), { $0.lift = 0 }),
+                  await go(0.09, .easeOut(duration: 0.09), { $0.wide = 1.18; $0.tall = 0.8 }),
+                  await go(0.5, .spring(duration: 0.35, bounce: 0.5), { $0.wide = 1; $0.tall = 1 }),
+                  await go(0.1, soft, { $0.happy = false }) else { return false }
+            return true
+        case .wiggle:
+            for i in 0..<6 { guard await go(0.09, quick, { $0.tilt = i.isMultiple(of: 2) ? 9 : -9 }) else { return false } }
+            return await go(0.3, soft) { $0.tilt = 0 }
+        case .sneeze:
+            for d in [0.05, 0.1] { guard await go(0.28, .easeOut(duration: 0.24), { $0.tall = 1 + d; $0.wide = 1 - d / 2; $0.tilt = -d * 70; $0.lids = 0.35; $0.brow = -0.6 }) else { return false } }
+            guard await go(0.12, .easeIn(duration: 0.07), { $0.tall = 0.68; $0.wide = 1.22; $0.tilt = 12; $0.lids = 0; $0.slide = 0.05 }),
+                  await go(0.55, soft, { $0.tall = 1; $0.wide = 1; $0.tilt = 0; $0.slide = 0; $0.lids = 1.25; $0.brow = 0 }),
+                  await go(0.2, soft, { $0.lids = 1 }) else { return false }
+            return true
+        case .peek:
+            let side: Double = Bool.random() ? 1 : -1
+            guard await go(1.1, soft, { $0.tilt = 15 * side; $0.slide = 0.07 * side; $0.eyes = .init(width: 0.12 * side, height: -0.02); $0.lids = 1.15 }),
+                  await go(0.5, soft, { $0.tall = 1.1; $0.eyes.height = -0.06 }),
+                  await go(0.3, soft, { $0.tilt = 0; $0.slide = 0; $0.tall = 1; $0.eyes = .zero; $0.lids = 1 }) else { return false }
+            return true
+        case .dance:
+            for i in 0..<6 {
+                let side: Double = i.isMultiple(of: 2) ? 1 : -1
+                guard await go(0.13, .easeOut(duration: 0.13), { $0.happy = true; $0.tilt = 11 * side; $0.slide = 0.06 * side; $0.lift = 0.08; $0.tall = 1.05 }),
+                      await go(0.12, .easeIn(duration: 0.12), { $0.lift = 0; $0.tall = 0.9 }) else { return false }
+            }
+            return await go(0.3, soft) { $0.tilt = 0; $0.slide = 0; $0.tall = 1; $0.happy = false }
+        case .nod:
+            for _ in 0..<2 {
+                guard await go(0.15, .easeOut(duration: 0.14), { $0.tall = 0.88; $0.wide = 1.06; $0.eyes.height = 0.06 }), await go(0.17, .easeOut(duration: 0.16), { $0.tall = 1.04; $0.wide = 0.98; $0.eyes.height = -0.02 }) else { return false }
+            }
+            return await go(0.3, soft) { $0.tall = 1; $0.wide = 1; $0.eyes = .zero }
+        case .bounce:
+            guard await go(0, soft, { $0.happy = true }) else { return false }
+            for h in [0.24, 0.14, 0.07] { guard await hop(h) else { return false } }
+            return await go(0.1, soft) { $0.happy = false }
+        }
+    }
+    private func enjoy(_ h: Hobby) async {
+        let slow = Animation.easeInOut(duration: 0.5), soft = Animation.spring(duration: 0.4, bounce: 0.3)
+        var side = 1.0
+        switch h {
+        case .knit:
+            // Eyes on the needles, with a proud look up now and then.
+            while true {
+                for _ in 0..<7 { guard await go(0.55, slow, { $0.eyes = .init(width: 0.03 * side, height: 0.07); $0.tilt = 2.5 * side; $0.lids = 0.85 }) else { return }; side = -side }
+                guard await go(1.2, soft, { $0.eyes = .init(width: 0, height: -0.01); $0.happy = true; $0.tilt = -5 }), await go(0.1, soft, { $0.happy = false }) else { return }
+            }
+        case .read:
+            while true {
+                for line in 0..<4 { guard await go(0.95, .easeInOut(duration: 0.9), { $0.eyes = .init(width: 0.07, height: 0.055 + Double(line) * 0.004); $0.lids = 0.8; $0.tilt = 1.5 }), await go(0.2, .easeOut(duration: 0.16), { $0.eyes.width = -0.07; $0.tilt = -1.5 }) else { return } }
+                if Int.random(in: 0..<3) == 0 { guard await go(1, soft, { $0.lids = 1.2; $0.eyes = .init(width: 0.001, height: 0); $0.tall = 1.06 }), await go(0.2, soft, { $0.tall = 1 }) else { return } } // a twist!
+            }
+        case .tea:
+            while await rest(0.15) {
+                let up = Hobby.sip(Hobby.now)
+                withAnimation(calm ? nil : .easeInOut(duration: 0.25)) { pose.happy = up > 0.6; pose.eyes = .init(width: 0.02, height: up > 0.1 ? 0.03 : 0.045); if !calm { pose.tilt = -7 * up } }
+            }
+        case .music:
+            while await go(0.26, .easeOut(duration: 0.24), { $0.happy = true; $0.tilt = 7 * side; $0.tall = 0.95; $0.wide = 1.03 }), await go(0.26, .easeIn(duration: 0.24), { $0.tilt = 3 * side; $0.tall = 1.03; $0.wide = 0.99 }) { side = -side }
+        case .bubbles:
+            while true {
+                guard await go(0.9, slow, { $0.eyes = .init(width: 0.05, height: 0.03); $0.wide = 0.95; $0.tall = 1.05; $0.lids = 0.75 }),
+                      await go(2.6, .easeInOut(duration: 2.4), { $0.eyes = .init(width: 0.1, height: -0.07); $0.wide = 1; $0.tall = 1; $0.lids = 1.12; $0.tilt = 4 }), await go(0.3, soft, { $0.tilt = 0 }) else { return }
+            }
+        case .butterfly:
+            while await rest(0.2) {
+                let f = Hobby.flight(Hobby.now)
+                // Holds its breath while it's being sat on.
+                let x = Double(f.at.x) / 38, y = max(-1, (Double(f.at.y) + 8) / 32)
+                withAnimation(calm ? nil : .easeOut(duration: 0.25)) { pose.eyes = f.resting ? CGSize(width: 0.02, height: -0.07) : CGSize(width: x * 0.12, height: y * 0.07); pose.lids = f.resting ? 1.2 : 1.05; if !calm { pose.tilt = f.resting ? 0 : x * 5 } }
+            }
+        }
+    }
     private func live() async {
         let soft = Animation.spring(duration: 0.4, bounce: 0.3)
         guard await go(0.05, soft, { $0 = Pose() }) else { return }
         switch phase {
+        case .rest where hobby != nil:
+            slept = false
+            await enjoy(hobby!)
         case .rest where asleep:
+            slept = true
+            // A yawn on the way down.
+            guard await go(0.7, .easeInOut(duration: 0.6), { $0.yawning = true; $0.lids = 0.25; $0.tall = 1.16; $0.wide = 0.92; $0.tilt = -6; $0.brow = -0.5 }),
+                  await go(0.6, .easeInOut(duration: 0.6), { $0.lids = 0.4; $0.tall = 0.94; $0.wide = 1.04; $0.tilt = 0 }), await go(0.2, soft, { $0.yawning = false; $0.lids = 1; $0.brow = 0 }) else { return }
             // Slow breaths, with a pause between them.
             while await go(1.1, .easeInOut(duration: 1), { $0.wide = 1.06; $0.tall = 0.88; $0.tilt = 0 }), await go(1.1, .easeInOut(duration: 1), { $0.wide = 1.02; $0.tall = 0.95 }), await rest(6) {}
         case .rest:
             if pokes > 0 { // being poked is funny
-                guard await go(0, soft, { $0.happy = true }), await hop(0.16, lean: -8), await hop(0.12, lean: 8), await go(0.2, soft, { $0.happy = false }) else { return }
+                guard await go(0, soft, { $0.happy = true }), await hop(0.14), await go(0.1, soft, { $0.happy = false }) else { return }
+                guard await any([.spin, .dance, .wiggle, .bounce]) else { return }
+            } else if slept {
+                // Woken up: a start, then it shakes off the sleep.
+                slept = false
+                guard await go(0.1, soft, { $0.lids = 1.3 }), await hop(0.2), await go(0.3, soft, { $0.lids = 1 }), await act(.wiggle) else { return }
             } else { guard await hop(0.1) else { return } }
             // Look around, lazily.
             while await rest(.random(in: 1.4...3)) {
                 let x = [-0.11, 0.11, 0.0].randomElement()!, y = [-0.05, 0.0, 0.04].randomElement()!
-                if Int.random(in: 0..<5) == 0 { guard await hop(0.13, lean: x * 60) else { return } } // can't sit still
+                switch Int.random(in: 0..<14) { // can't sit still
+                case 0, 1: guard await hop(0.13, lean: x * 60) else { return }
+                case 2: guard await any([.stretch, .spin, .wiggle, .sneeze, .peek, .dance]) else { return }
+                default: break
+                }
                 guard await go(1, soft, { $0.eyes = .init(width: x, height: y); $0.tilt = x * 40 }), await go(0, soft, { $0.eyes = .zero; $0.tilt = 0 }) else { return }
             }
         case .listening:
@@ -791,12 +952,31 @@ struct Dot: View {
         case .working:
             // Hops from foot to foot, looking where it's going.
             var side = 1.0
+            switch work {
+            case .thinking:
+                // Eyes up, rocking slowly, with a hop when something comes to mind.
+                while await go(0.9, .easeInOut(duration: 0.85), { $0.tilt = 7 * side; $0.eyes = .init(width: 0.09 * side, height: -0.07) }), await go(0.9, .easeInOut(duration: 0.85), { $0.tilt = -2 * side }) {
+                    side = -side
+                    if Int.random(in: 0..<4) == 0 { guard await hop(0.13) else { return } }
+                }
+                return
+            case .looking:
+                // Reads along, line by line.
+                while await go(0.6, .easeInOut(duration: 0.55), { $0.eyes = .init(width: 0.11, height: 0.02); $0.tilt = 4; $0.slide = 0.03 }), await go(0.22, .easeOut(duration: 0.18), { $0.eyes = .init(width: -0.11, height: 0.05); $0.tilt = -4; $0.slide = -0.03 }) {}
+                return
+            case .doing: break
+            }
             while await go(0.12, soft, { $0.eyes = .init(width: 0.12 * side, height: 0) }), await hop(0.17, lean: 9 * side), await rest(0.18) { side = -side }
         case .ask:
             // Tilts its head and looks up at the question, with a nudge now and then.
             while await go(1.5, soft, { $0.tilt = -11; $0.eyes = .init(width: 0.07, height: -0.06) }), await hop(0.12), await go(1.5, soft, { $0.tilt = 9; $0.eyes = .init(width: 0.07, height: -0.06) }) {}
         case .reply:
-            guard await go(0, soft, { $0.happy = true }), await hop(0.18), await go(0.5, soft, { _ in }), await go(0.1, soft, { $0.happy = false }) else { return }
+            if sad {
+                // Droops, and shakes its head.
+                guard await go(0.25, soft, { $0.brow = -1; $0.tall = 0.93; $0.eyes.height = 0.05 }) else { return }
+                for i in 0..<4 { guard await go(0.17, .easeInOut(duration: 0.16), { $0.eyes.width = i.isMultiple(of: 2) ? 0.12 : -0.12; $0.slide = i.isMultiple(of: 2) ? 0.03 : -0.03 }) else { return } }
+                guard await go(0.3, soft, { $0.eyes.width = 0; $0.slide = 0 }) else { return }
+            } else { guard await any([.spin, .bounce, .dance, .nod]) else { return } }
             // Says it.
             for _ in 0..<7 {
                 guard await go(.random(in: 0.09...0.15), .easeOut(duration: 0.08), { $0.talk = .random(in: 0.3...0.75) }), await go(.random(in: 0.07...0.12), .easeOut(duration: 0.08), { $0.talk = 0.08 }) else { return }
@@ -822,8 +1002,10 @@ struct Dot: View {
         }
         if effort { f.open = 0.9; f.brow = 0.65 }
         if pose.happy { f.joy = 1 }
+        f.open *= pose.lids
+        if pose.brow != 0 { f.brow = pose.brow }
         if blink { f.open = 0 }
-        if asleep { f = Face(asleep: 1, sway: f.sway) }
+        if asleep, !pose.yawning { f = Face(asleep: 1, sway: f.sway) }
         return f
     }
 }
@@ -1043,6 +1225,7 @@ final class BodyHost: NSHostingView<DotBody> {
     init() {
         if CommandLine.arguments.contains("--check") {
             for c in Look.Character.allCases { Guard.must(Studio.shared?.photograph(Look(character: c), Face(), pixels: 64) != nil, "drawing \(c)") }
+            for s in [Sound.listen, .rest, .click, .ask, .done, .oops] { Guard.must((NSSound(data: s.wav)?.duration ?? 0) > 0.3, "sound \(s)") }
             Guard.check()
             exit(0)
         }

@@ -43,7 +43,7 @@ struct MenuPanel: View {
     private var main: some View {
         VStack(spacing: 0) {
         HStack(spacing: 11) {
-            Dot(size: 58, look: me.look, phase: me.phase, level: me.levels.last ?? 0, alive: open, pokable: true)
+            Dot(size: 58, look: me.look, phase: me.phase, level: me.levels.last ?? 0, alive: open, pokable: true, work: me.work, sad: me.upset)
             VStack(alignment: .leading, spacing: 1) {
                 Text(me.look.displayName).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                 Text(status).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
@@ -76,6 +76,8 @@ struct MenuPanel: View {
         Spacer(minLength: 0)
         Card {
             Switch("Keep on screen", icon: "macwindow.on.rectangle", isOn: $me.shown)
+            Line()
+            Switch("Sounds", icon: "speaker.wave.2", isOn: $me.sounds)
         }
         Spacer(minLength: 0)
         HStack {

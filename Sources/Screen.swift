@@ -452,6 +452,7 @@ actor Screen {
             e?.postToPid(pid)
         }
     }
+    func paying() -> Bool { Guard.isPaying(last.joined(separator: "\n")) }
     /// Whether the user can see any of this app's window. Browsers stop updating a page that's fully covered.
     func inView() -> Bool {
         guard let area = window(AXUIElementCreateApplication(pid)).map(frame), !area.isNull else { return true } // can't tell
@@ -492,18 +493,27 @@ extension Guard {
     }
     // ponytail: English words only. Apps in other languages need their own list, or a model's judgment, before relying on this.
     private static let serious: Set<String> = [
-        "send", "delete", "erase", "buy", "pay", "purchase", "order", "checkout", "book", "submit", "post", "publish", "tweet", "transfer", "withdraw", "donate", "bid",
-        "install", "uninstall", "authorize", "grant", "subscribe", "unsubscribe", "deactivate", "deploy", "merge", "call", "empty", "sign", "confirm", "remove", "reset", "replace",
+        "send", "delete", "erase", "buy", "pay", "purchase", "order", "checkout", "submit", "post", "publish", "tweet", "transfer", "withdraw", "donate", "bid",
+        "install", "uninstall", "authorize", "grant", "deactivate", "deploy", "merge", "call", "empty", "sign", "confirm", "remove", "reset", "replace",
     ]
+    /// Usually free and easy to undo, so these ask only on a page that's about paying.
+    private static let paid: Set<String> = ["subscribe", "book", "reserve", "upgrade", "continue", "start", "join", "agree"]
+    static func isPaying(_ page: String) -> Bool {
+        let p = page.lowercased()
+        return ["card number", "payment method", "payment details", "billing address", "billed ", "per month", "/month", "/year", "order total", "total due", "due today", "apple pay", "google pay"].contains(where: p.contains)
+    }
     /// Whether a click is one of the few that need an OK: it reaches someone, costs money, or is hard to take back.
     /// `what` is Claude's description, used only when the thing on screen has no name of its own.
-    static func asksBeforeClicking(role: String, label: String, what: String = "") -> Bool {
+    static func asksBeforeClicking(role: String, label: String, what: String = "", paying: Bool = false) -> Bool {
         if ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXRow", "AXDisclosureTriangle"].contains(role) { return false }
         let name = Hands.clean(label.isEmpty ? what : label)
         let words = name.lowercased().split { !$0.isLetter }.map(String.init)
         if words.isEmpty { return true } // nobody can say what it is
         // Signing in or out isn't signing a contract.
         if words.count > 1, words[0] == "sign", ["in", "out", "up"].contains(words[1]) { return !serious.subtracting(["sign"]).isDisjoint(with: words) }
+        if paying, !paid.isDisjoint(with: words) { return true }
+        // Titles of videos, articles and emails can contain any word. Something that acts is short, or starts with what it does.
+        if words.count > (role == "AXLink" ? 3 : 6) { return serious.contains(words[0]) }
         return !serious.isDisjoint(with: words)
     }
     /// Whether what's been written goes out with this click, so it's worth showing.
@@ -525,6 +535,11 @@ extension Guard {
     }
     static func checkScreen() {
         must(Screen.spot("16", CGRect(x: 110, y: 220, width: 20, height: 20), in: CGRect(x: 10, y: 20, width: 900, height: 900)) == " at 110,210" && Screen.spot("A longer text", .zero, in: .zero).isEmpty, "spot")
+        for l in ["Subscribe", "Subscribe to MrBeast.", "Unsubscribe", "Book", "Follow", "Like this video", "Join"] { must(!asksBeforeClicking(role: "AXButton", label: l), l) }
+        for l in ["Subscribe", "Start free trial", "Book now", "Agree and continue"] { must(asksBeforeClicking(role: "AXButton", label: l, paying: true), l + ", paying") }
+        for l in ["Why I buy old cars at auction", "How to send a rocket to space"] { must(!asksBeforeClicking(role: "AXLink", label: l), l) }
+        for l in ["Buy now", "Delete", "Place your order", "Send message to everyone in the group now"] { must(asksBeforeClicking(role: "AXLink", label: l), l + ", link") }
+        must(isPaying("Card number") && isPaying("$9.99/month") && !isPaying("$1 vs $1,000,000 Hotel Room!"), "isPaying")
         must(sends("\u{200E}Send") && sends("Send now") && !sends("Delete"), "sends")
         must(Hands.about("\u{200E}WhatsApp", open: "\u{200E}Mum", fields: [("Message", "Hi")]).hasSuffix("WhatsApp: Mum\n“Hi”"), "about, one field")
         must(Hands.about("Mail", open: "", fields: [("To", "a@b.c"), ("Body", "Hi")]) == "In Mail\nTo: “a@b.c”\nBody: “Hi”", "about, several fields")
@@ -637,7 +652,7 @@ extension Guard {
             let what = String((args["what"] as? String ?? "").prefix(60))
             let label = it.label.isEmpty ? (what.isEmpty ? "something without a name" : what) : "“\(Self.clean(it.label))”"
             let place = await screen.place(it)
-            if Guard.asksBeforeClicking(role: it.role, label: it.label, what: what) {
+            if Guard.asksBeforeClicking(role: it.role, label: it.label, what: what, paying: await screen.paying()) {
                 if let place, place.visible { guide.outline(place.box.width > 0 ? place.box : place.box.insetBy(dx: -14, dy: -14)) }
                 defer { guide.outline(nil) }
                 try await confirm("Click \(label)?", await about(app, sending: Guard.sends(it.label.isEmpty ? what : it.label)))
