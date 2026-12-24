@@ -111,3 +111,7 @@ Saved API keys are in Keychain Access under "Dot".
 Signing, screen reading and the Codex setup learned from [Freefall](https://github.com/walidboulanouar/freefall) (MIT). The film uses the [Inter](https://rsms.me/inter/) font (OFL). See [NOTICE](NOTICE).
 
 Fen isn't affiliated with Anthropic, OpenAI, Google, WhatsApp or anyone else named here.
+
+## License
+
+[MIT](LICENSE)
