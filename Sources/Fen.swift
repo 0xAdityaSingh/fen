@@ -137,8 +137,8 @@ final class Voice: @unchecked Sendable {
                     self.pause?.cancel()
                     let done = DispatchWorkItem { [weak self] in if self?.turn == mine { self?.finish() } }
                     self.pause = done
-                    // ponytail: a fixed pause ends a sentence; tune this, or use a turn-taking model, if it cuts people off.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: done)
+                    let english = self.recognizer?.locale.language.languageCode == .english
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (english ? Self.pause(after: heard) : 1.1), execute: done)
                 } else if error != nil {
                     // Silence ends a request with an error. Wait a beat and open the next one.
                     self.text.isEmpty ? DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if self.turn == mine { self.listen() } } : self.finish()
@@ -146,6 +146,15 @@ final class Voice: @unchecked Sendable {
             }
         }
     }
+    /// How long to wait for more. “Open my Downloads” is a whole request; “Send an email to” isn't.
+    // ponytail: goes by the last word, in English. It can't tell that “Remind me to call” wants a name.
+    static func pause(after heard: String) -> Double {
+        let words = heard.lowercased().split { !$0.isLetter && $0 != "'" && $0 != "’" }.map(String.init)
+        guard let last = words.last else { return 1.1 }
+        if hanging.contains(last) { return 1.7 }
+        return words.count == 1 && !["stop", "yes", "no", "cancel", "allow", "undo", "clear", "goodbye", "bye"].contains(last) ? 1.1 : 0.7
+    }
+    private static let hanging: Set = Set("to the a an my your his her their our this that these those and or but so for with without of in on at by from into onto about is are was were i um uh er saying when if because than as then called named between".split(separator: " ").map(String.init))
     private func finish() {
         pause?.cancel()
         let said = text
@@ -383,6 +392,9 @@ enum Guard {
         file("Read", "/Users/x/.aws/credentials", .never); file("Read", "\(t)/in/a.txt", .allow); file("Read", NSHomeDirectory() + "/.zshrc", .ask); file("Read", "/etc/hosts", .ask)
         file("Write", "\(t)/fresh.txt", .allow); file("Write", "\(t)/in/a.txt", .ask); file("Write", "\(t)/sneaky/x", .ask); file("Edit", "\(t)/in/a.txt", .allow); file("Other", "", .ask)
 
+        for s in ["Open my Downloads.", "Tell me when this is done", "How do I change the font", "Stop"] { must(Voice.pause(after: s) < 0.8, "“\(s)” is finished") }
+        for s in ["Send an email to", "Open Safari and", "Tell me when", "Put my name above my", "So, um"] { must(Voice.pause(after: s) > 1.5, "“\(s)” isn't finished") }
+        must(Voice.pause(after: "Open") == 1.1 && Voice.pause(after: "") == 1.1, "one word")
         must(Assistant.patience(.working, "Watching Mail")! < 1 && Assistant.patience(.working, "Paused until you’re back in Mail")! < 1 && Assistant.patience(.working, "Thinking")! > 3 && Assistant.patience(.question, "")! > 5 && Assistant.patience(.reply, "Hi") == nil && Assistant.patience(.listening, "") == nil, "patience")
         must(Shortcut.target("Open my Downloads folder.") == .folder("downloads") && Shortcut.target("please open Safari") == .named("safari"), "shortcuts")
         must(Shortcut.target("open Safari and search for cats") == nil && Shortcut.target("what's open") == nil, "shortcuts")
@@ -554,7 +566,7 @@ struct Claude {
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
             process.currentDirectoryURL = home
             // From the Dock, Fen itself gets an environment that finds almost nothing. A command that's stuck is given up on after a minute.
-            process.environment = Shell.environment(beside: path).merging(["BASH_DEFAULT_TIMEOUT_MS": "60000", "BASH_MAX_TIMEOUT_MS": "60000", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"]) { $1 }
+            process.environment = Shell.environment(beside: path).merging(["BASH_DEFAULT_TIMEOUT_MS": "60000", "BASH_MAX_TIMEOUT_MS": "60000", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "MCP_TIMEOUT": "120000"]) { $1 }
             process.standardInput = input
             process.standardOutput = output
             process.standardError = FileHandle.nullDevice
@@ -595,8 +607,8 @@ struct Claude {
         let arguments = Self.arguments(name, model, session)
         await Self.warming?.value
         await Self.tidying?.value
-        // Left waiting too long, Claude Code gives up on the screen tools, so only a recent one will do.
-        if let s = Self.spare, s.arguments != arguments || !s.process.isRunning || Date.now.timeIntervalSince(s.began) > 20 { Self.cool() }
+        // Nothing answers it while it waits, and past MCP_TIMEOUT it may give up on the screen tools, so only a recent one will do.
+        if let s = Self.spare, s.arguments != arguments || !s.process.isRunning || Date.now.timeIntervalSince(s.began) > 90 { Self.cool() }
         try Task.checkCancellation()
         let line = try Self.spare ?? Line(arguments), p = line.process
         var current = session
@@ -712,6 +724,9 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
     private(set) var gaze = CGSize.zero
     private(set) var dozing = false
     var dark = false { didSet { if dark { nap?.cancel(); hobby = nil } else { stir() } } }  // the display is off
+    var seen = false                        // some of its window is on screen: not hidden or covered
+    /// Resting where nobody can see it, so it can hold still. While there's something going on, it always moves.
+    var alone: Bool { !seen && phase == .rest }
     private(set) var hobby: Hobby?
     /// Where the welcome guide has got to. Kept, so quitting halfway doesn't lose it.
     private(set) var tour = (UserDefaults.standard.object(forKey: "tour") as? Int).flatMap(Tour.init) {
@@ -771,7 +786,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
         voice.onPartial = { [weak self] text in guard let self else { return }; stayAwake(); if phase == .question { asked?.heard = text; wait(.question, "") } else if !busy { show(.listening, text) } }
         voice.onSaid = { [weak self] in self?.said($0) }
         voice.onLevel = { [weak self] in guard let self else { return }; levels.removeFirst(); levels.append($0) }
-        voice.onProblem = { [weak self] text in guard let self else { return }; listening = false; idle?.cancel(); if !busy { Sound.oops.play(); flash(text, upset: true) } }
+        voice.onProblem = { [weak self] text in guard let self else { return }; listening = false; idle?.cancel(); Claude.cool(); if !busy { Sound.oops.play(); flash(text, upset: true) } }
     }
     var busy: Bool { [.working, .ask, .question].contains(phase) }
 
@@ -840,7 +855,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
         guard phase == .rest, !guide.carried else { return }
         let dx = m.x - guide.dot.x, dy = m.y - guide.dot.y, far = hypot(dx, dy), near = far < 40
         if near != hovering { hovering = near }
-        guard !dozing, hobby == nil, Date.now.timeIntervalSince(looked) > 0.3 else { return } // a glance now and then reads the same and costs far less
+        guard seen, !dozing, hobby == nil, Date.now.timeIntervalSince(looked) > 0.3 else { return } // a glance now and then reads the same and costs far less
         let pull = min(1, far / 140) / max(far, 1), new = CGSize(width: dx * pull, height: dy * pull)
         if abs(new.width - gaze.width) + abs(new.height - gaze.height) > 0.3 { looked = .now; gaze = new }
     }
@@ -1519,6 +1534,10 @@ final class BodyHost: NSHostingView<DotBody> {
         for (name, off) in [(NSWorkspace.screensDidSleepNotification, true), (NSWorkspace.screensDidWakeNotification, false)] {
             NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.me.dark = off } }
         }
+        // SwiftUI goes on animating a window that can't be seen.
+        let look = { [me, weak body] in me.seen = body?.occlusionState.contains(.visible) ?? true }
+        NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: body, queue: .main) { _ in MainActor.assumeIsolated(look) }
+        look()
         listenForHotKey()
         if !UserDefaults.standard.bool(forKey: "met") { // first launch: there's no window, so say hello
             UserDefaults.standard.set(true, forKey: "met")

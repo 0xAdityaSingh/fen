@@ -25,9 +25,30 @@ actor Screen {
 
     // MARK: Accessibility helpers
 
+    /// Only while `read` walks a window: what each element has said so far. Every question to another app is a round trip, so they're asked in groups.
+    private var known: [Key: [String: CFTypeRef]]?
+    private static let groups = [["AXRole", "AXSubrole", "AXPosition", "AXSize"],
+                                 ["AXTitle", "AXDescription", "AXPlaceholderValue", "AXHelp", "AXTitleUIElement", "AXEnabled", "AXSelected", "AXChildren"]]
     private func get(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+        if known != nil, let group = Self.groups.first(where: { $0.contains(name) }) {
+            let key = Key(e: e)
+            if known?[key]?[name] == nil {
+                var all: CFArray?
+                if AXUIElementCopyMultipleAttributeValues(e, group as CFArray, [], &all) == .success, let all = all as? [CFTypeRef], all.count == group.count {
+                    for (n, v) in zip(group, all) { known?[key, default: [:]][n] = Self.settled(v) }
+                } else { known = nil } // no answer: one at a time from here on
+            }
+            if let v = known?[key]?[name] { return v is NSNull ? nil : v }
+        }
         var v: CFTypeRef?
         return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+    }
+    /// In a group, what went wrong comes back in the value's place. Null if there's no such thing, nil if it's worth asking again: a password field must never be missed.
+    static func settled(_ v: CFTypeRef) -> CFTypeRef? {
+        guard CFGetTypeID(v) == AXValueGetTypeID(), AXValueGetType(v as! AXValue) == .axError else { return v }
+        var e = AXError.failure
+        AXValueGetValue(v as! AXValue, .axError, &e)
+        return e == .noValue || e == .attributeUnsupported ? kCFNull : nil
     }
     private func text(_ e: AXUIElement, _ name: String) -> String {
         switch get(e, name) {
@@ -77,6 +98,15 @@ actor Screen {
         return all.first { ["AXStandardWindow", "AXDialog", "AXSheet", "AXFloatingWindow"].contains(text($0, "AXSubrole")) } ?? all.first
     }
 
+    /// Whether there's a web page anywhere in it.
+    private func hasPage(_ e: AXUIElement, _ left: inout Int) -> Bool {
+        left -= 1
+        guard left > 0 else { return false }
+        if text(e, "AXRole") == "AXWebArea" { return true }
+        for c in children(e) where hasPage(c, &left) { return true }
+        return false
+    }
+
     // MARK: Seeing
 
     func title(_ target: pid_t) -> String {
@@ -92,11 +122,20 @@ actor Screen {
         let app = AXUIElementCreateApplication(target)
         AXUIElementSetMessagingTimeout(app, 0.6)
         if woken.insert(target).inserted, target != getpid() {
-            // Electron and Chromium apps describe their pages only when asked.
-            if AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success { try? await Task.sleep(for: .milliseconds(600)) }
+            // Electron and Chromium apps describe their pages only when asked, and newer ones take two seconds or more over it.
+            if AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success {
+                try await Task.sleep(for: .milliseconds(600))
+                for _ in 0..<12 {
+                    var left = 1000
+                    guard let w = window(app), !hasPage(w, &left) else { break }
+                    try await Task.sleep(for: .milliseconds(200))
+                }
+            }
         }
         if target != pid || !changes { numbers = [:]; last = [] }
         items = [:]; hidden = []; pid = target; picture = nil
+        known = [:]
+        defer { known = nil }
         guard let window = window(app) else { throw Problem(message: "\(name) has no open window I can read.") }
         let area = frame(window), focused = element(app, "AXFocusedUIElement")
         var lines = ["App: \(name)", "Window: \(text(window, "AXTitle"))"], size = 0, seen = 0, cut = false
@@ -122,7 +161,7 @@ actor Screen {
                 return
             }
             if let kind = Self.names[item.role] {
-                let n = numbers[Key(e: e)] ?? (numbers.values.max() ?? 0) + 1
+                let n = numbers[Key(e: e)] ?? numbers.count + 1
                 numbers[Key(e: e)] = n
                 items[n] = item
                 var line = "[\(n)] \(kind) \"\(item.label)\""
@@ -641,7 +680,7 @@ extension Guard {
     // English words. In other languages, `foreign` lets the model's judgment count.
     private static let serious: Set<String> = [
         "send", "delete", "erase", "buy", "pay", "purchase", "order", "checkout", "submit", "post", "publish", "tweet", "transfer", "withdraw", "donate", "bid",
-        "install", "uninstall", "authorize", "grant", "deactivate", "deploy", "merge", "call", "empty", "sign", "confirm", "remove", "reset", "replace",
+        "install", "uninstall", "authorize", "grant", "deactivate", "deploy", "merge", "call", "empty", "sign", "confirm", "remove", "reset", "replace", "repost", "retweet", "leave", "invite", "permanently", "everyone",
     ]
     /// Usually free and easy to undo, so these ask only on a page that's about paying.
     private static let paid: Set<String> = ["subscribe", "book", "reserve", "upgrade", "continue", "start", "join", "agree"]
@@ -658,6 +697,7 @@ extension Guard {
         if words.isEmpty { return true } // nobody can say what it is
         // Signing in or out isn't signing a contract.
         if words.count > 1, words[0] == "sign", ["in", "out", "up"].contains(words[1]) { return !serious.subtracting(["sign"]).isDisjoint(with: words) }
+        if words.contains("account"), !Set(words).isDisjoint(with: ["close", "cancel", "end"]) { return true }
         if paying, !paid.isDisjoint(with: words) { return true }
         // Titles of videos, articles and emails can contain any word. Something that acts is short, or starts with what it does.
         if words.count > (role == "AXLink" ? 3 : 6) { return serious.contains(words[0]) }
@@ -709,8 +749,8 @@ extension Guard {
         must(sends("\u{200E}Send") && sends("Send now") && !sends("Delete"), "sends")
         must(Hands.about("\u{200E}WhatsApp", open: "\u{200E}Mum", fields: [("Message", "Hi")]).hasSuffix("WhatsApp: Mum\n“Hi”"), "about, one field")
         must(Hands.about("Mail", open: "", fields: [("To", "a@b.c"), ("Body", "Hi")]) == "In Mail\nTo: “a@b.c”\nBody: “Hi”", "about, several fields")
-        for l in ["Send", "Delete Mailbox", "Place order", "", "Send message now", "Pay ₹500", "Sign", "Confirm purchase"] { must(asksBeforeClicking(role: "AXButton", label: l), l) }
-        for l in ["Reply", "Compose", "Refresh", "Next page", "OK", "Continue", "Save", "Sign in", "Close", "Share"] { must(!asksBeforeClicking(role: "AXButton", label: l), l) }
+        for l in ["Send", "Delete Mailbox", "Place order", "", "Send message now", "Pay ₹500", "Sign", "Confirm purchase", "Repost", "Leave channel", "Invite 40 people", "Share note with everyone", "Close account"] { must(asksBeforeClicking(role: "AXButton", label: l), l) }
+        for l in ["Reply", "Compose", "Refresh", "Next page", "OK", "Continue", "Save", "Sign in", "Close", "Share", "Account", "Add account"] { must(!asksBeforeClicking(role: "AXButton", label: l), l) }
         must(!asksBeforeClicking(role: "AXTextField", label: "") && asksBeforeClicking(role: "", label: "", what: "the send icon") && !asksBeforeClicking(role: "", label: "", what: "play button"), "!asksBeforeClicking(role: 'AXTextField',")
         must(asksBeforeClicking(role: "AXButton", label: "Send", what: "a harmless button"), "asksBeforeClicking(role: 'AXButton', lab") // the real name wins
         must(asksBeforeKey("return", focus: ("AXTextArea", "Message")) && asksBeforeKey("return", focus: nil) && asksBeforeKey("cmd+return", focus: ("AXTextField", "To")) && asksBeforeKey("delete", focus: ("AXRow", "")), "asksBeforeKey('return', focus: ('AXTextA")
@@ -734,6 +774,8 @@ extension Guard {
         must(terminal.runsCommands && !terminal.keepsPasswords && !notes.runsCommands && !notes.keepsPasswords, "kinds of apps")
         let calm = [UInt8](repeating: 100, count: 5760), noisy = calm.enumerated().map { UInt8($0.offset % 2 == 0 ? 106 : 95) }, moved = calm.enumerated().map { $0.offset < 15 ? UInt8(180) : 100 }
         must(!Screen.differs(calm, noisy) && Screen.differs(calm, moved) && !Screen.differs([], calm), "noticing a change")
+        func failed(_ e: AXError) -> CFTypeRef { var e = e; return AXValueCreate(.axError, &e)! }
+        must(Screen.settled(failed(.noValue)) is NSNull && Screen.settled(failed(.cannotComplete)) == nil && Screen.settled("x" as CFString) as? String == "x", "answers that failed")
         must(normal("Shift + Command+Z") == "cmd+shift+z", "normal('Shift + Command+Z') == 'cmd+shif")
         must(isPrivate("1Password 8") && isPrivate("Ledger Wallet") && isHandsOff("iTerm2") && isHandsOff("Terminal") && isHandsOff("System Settings") && !isHandsOff("Mail"), "isPrivate('1Password 8') && isPrivate('L")
     }
@@ -790,7 +832,7 @@ extension Guard {
                     "rows": ["type": "array", "description": "For a card", "items": ["type": "object", "properties": ["text": ["type": "string"], "done": ["type": "boolean", "description": "Only for things to tick off"]], "required": ["text"]]],
                     "color": ["type": "string", "enum": Mark.colors.keys.sorted(), "description": "Leave this out: the normal look is white words and Fen's own color for shapes. Only when the user asks for a color, or to tell right from wrong with shapes and ticks. Phrases stay white, so they can be read"]] as [String: Any], "required": ["kind"]] as [String: Any]]], ["pieces"]),
             tool("watch", "Keep an eye on the window you last looked at, instead of looking again and again or asking the user to tell you. Gives up to six moments in one picture, in order. For places to draw at, look with picture.",
-                 ["seconds": ["type": "number", "description": "How long at most, 1 to 60"], "until_change": ["type": "boolean", "description": "Stop at the first movement of any kind. Without it, the watch still ends early when the window's words change"]], ["seconds"]),
+                 ["seconds": ["type": "number", "description": "How long at most: 1 to 60, or up to 600 for a folder"], "folder": ["type": "string", "description": "Watch this folder instead of the window, and hear the moment a file appears, finishes or goes. Best for downloads, exports and anything else that ends in a file. Never wait with sleep"], "until_change": ["type": "boolean", "description": "Stop at the first movement of any kind. Without it, the watch still ends early when the window's words change"]], ["seconds"]),
         ]
     }()
 
@@ -816,6 +858,12 @@ extension Guard {
             let said = await question(String(q.prefix(240)), (args["choices"] as? [String] ?? []).filter { !$0.isEmpty }.prefix(4).map { String($0.prefix(60)) })
             try Task.checkCancellation()
             return say(said.map { "The user answered: “\($0)”" } ?? "No answer. Stop here, and say what you still need to know.")
+        }
+        if tool == "watch", let path = args["folder"] as? String {
+            guard Guard.plain(path) else { throw Screen.Problem(message: "That folder is off limits.") }
+            let folder = (path as NSString).expandingTildeInPath
+            step("Watching \((folder as NSString).lastPathComponent)")
+            return say(try await Self.changes(in: folder, for: max(1, min(600, (args["seconds"] as? NSNumber)?.doubleValue ?? 300))))
         }
         guard AXIsProcessTrusted() else {
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
@@ -913,6 +961,22 @@ extension Guard {
         try await Task.sleep(for: .milliseconds(250))
         // Show the result straight away, which saves a round trip.
         return try await see(app, changes: true)
+    }
+    /// Waits until a file appears, goes or gets its final name.
+    nonisolated static func changes(in folder: String, for seconds: Double) async throws -> String {
+        func files() throws -> Set<String> {
+            guard let all = try? FileManager.default.contentsOfDirectory(atPath: folder) else { throw Screen.Problem(message: "I can’t read that folder.") }
+            return Set(all.filter { !$0.hasPrefix(".") })
+        }
+        let before = try files(), end = Date.now.addingTimeInterval(seconds)
+        while Date.now < end {
+            try await Task.sleep(for: .milliseconds(500))
+            let now = try files()
+            if now == before { continue }
+            let list = { (s: Set<String>) in s.isEmpty ? "nothing" : s.sorted().prefix(10).joined(separator: ", ") }
+            return "Something changed. New: \(list(now.subtracting(before))). Gone: \(list(before.subtracting(now)))."
+        }
+        return "Nothing appeared or went in \(Int(seconds)) seconds."
     }
     private static let howToAllow = "tell the user to turn on “Look at pictures” in Fen's menu, under Access, then quit and reopen Fen."
     private func canPicture() -> Bool {

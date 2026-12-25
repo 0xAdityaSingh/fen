@@ -313,7 +313,7 @@ struct DotBody: View {
         let side = g.strokes.isMultiple(of: 2) ? 7.0 : -7.0, press = g.caret == nil ? 0.0 : 1.0
         let steady = g.pulling || g.caret != nil || g.carried || g.pen != nil
         let waiting = me.waiting && !steady
-        Dot(size: 64, look: me.look, phase: steady || waiting ? .rest : me.phase, level: me.listening ? me.levels.last ?? 0 : 0, alive: !steady && !me.dark, gaze: me.gaze, asleep: me.dozing && !steady, effort: g.pulling || g.caret != nil || g.pen != nil, work: me.work, sad: me.upset, hobby: steady ? nil : waiting ? .knit : me.hobby)
+        Dot(size: 64, look: me.look, phase: steady || waiting ? .rest : me.phase, level: me.listening ? me.levels.last ?? 0 : 0, alive: !steady && !me.dark && !me.alone, gaze: me.gaze, asleep: me.dozing && !steady, effort: g.pulling || g.caret != nil || g.pen != nil, work: me.work, sad: me.upset, hobby: steady || me.alone ? nil : waiting ? .knit : me.hobby)
             .rotationEffect(.degrees(g.lean), anchor: g.carried ? .top : .center)
             .scaleEffect(g.carried ? 1.12 : 1)
             .keyframeAnimator(initialValue: 1.0, trigger: g.taps) { v, s in v.scaleEffect(x: 2 - s, y: s, anchor: .bottom) } keyframes: { _ in
