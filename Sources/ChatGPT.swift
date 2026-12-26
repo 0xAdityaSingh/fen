@@ -24,13 +24,14 @@ import AppKit
         if process?.isRunning == true { return }
         stop()
         guard let path = Self.path else { throw Self.broken("Codex isn’t installed. Open Model in my menu to set it up") }
+        // Read in full: a list cut short would look like an old version, or hide something that should be off.
         // Everything Codex could do on its own is turned off first. If that can't be done, it doesn't run.
-        let listed = await Shell.run(path, ["features", "list"], seconds: 20, errors: false)
+        let listed = await Shell.run(path, ["features", "list"], seconds: 20, errors: false, most: 1_000_000)
         let has = Set(listed.output.split(separator: "\n").compactMap { $0.split(separator: " ").first.map(String.init) })
         guard listed.code == 0, has.contains("shell_tool") else { throw Self.broken("This version of Codex is too old. Update it and try again") }
         let off = ["shell_tool", "unified_exec", "apps", "plugins", "browser_use", "browser_use_external", "computer_use", "in_app_browser", "image_generation", "view_image", "multi_agent",
                    "multi_agent_v2", "memories", "hooks", "goals", "sleep_tool", "tool_suggest", "skill_mcp_dependency_install", "request_permissions_tool"].filter(has.contains).flatMap { ["--disable", $0] }
-        let servers = await Shell.run(path, off + ["mcp", "list", "--json"], seconds: 20, errors: false)
+        let servers = await Shell.run(path, off + ["mcp", "list", "--json"], seconds: 20, errors: false, most: 1_000_000)
         guard servers.code == 0, let list = try? JSONSerialization.jsonObject(with: Data(servers.output.utf8)) as? [[String: Any]] else { throw Self.broken("I couldn’t check Codex’s settings, so I didn’t start it") }
         let names = list.map { $0["name"] as? String ?? "" }
         guard names.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") } }) else { throw Self.broken("Codex has a tool server I can’t switch off") }

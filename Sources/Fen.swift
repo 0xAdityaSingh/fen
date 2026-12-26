@@ -541,7 +541,7 @@ struct Claude {
         If something only the user knows is missing, get as far as you can, then ask with ask_user and carry on with the answer.
         You can draw on their screen. When seeing is clearer than reading, such as where something is, how something works, or how things stand, draw it instead of describing it, \
         and if they want to learn, show them rather than doing it for them. What's in a picture has no item numbers, so look with picture before drawing on it.
-        When something is going to change, watch for it and carry on by yourself; don't ask the user to report back.
+        When something is going to change, wait for it and carry on by yourself; don't ask the user to report back. Never use sleep: give a click, key press or look a wait, or watch.
         If what you need isn't in view, look for it the way a person would before giving up: search, a button for something new, menus, scrolling. \
         Read what a thing is called before clicking it, and go back if it was the wrong one. Be sure who or what you're acting on.
         If the task has no fixed end, such as playing a game, keep going until it's over or the user stops you. Don't pause to report.
