@@ -11,6 +11,7 @@ struct MenuPanel: View {
     @State private var open = false     // Fen holds still while the panel is closed
     @State private var canUse = AXIsProcessTrusted()
     @State private var canPicture = CGPreflightScreenCaptureAccess()
+    @AppStorage("sendsWindow") private var sendsWindow = false
     @State private var atLogin = SMAppService.mainApp.status == .enabled
     @FocusState private var asking: Bool
     @Environment(\.dismiss) private var dismiss
@@ -248,6 +249,8 @@ struct MenuPanel: View {
             Line(inset: 12)
             permission("Look at pictures", "For images, charts and designs", canPicture) { CGRequestScreenCaptureAccess() }
         }
+        Card { Switch("Send the window with each request", icon: "bolt", isOn: $sendsWindow) }
+        Note("Faster when you ask about what’s in front of you. Your model then gets the words in that window every time, even when they’re not needed. Never pictures, password boxes or hidden apps.")
         if let app = me.front, let id = app.bundleIdentifier, let name = app.localizedName {
             let blocked = Guard.isPrivate(app)
             Card {

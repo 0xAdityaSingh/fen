@@ -314,7 +314,7 @@ enum API {
         let key = key ?? (provider.needsKey ? Vault.read(provider) : nil)
         if provider.needsKey, key == nil { throw Claude.Failure(message: "Connect \(provider.name) again in my menu") }
         // Kept only once a step is complete, so an interrupted one never leaves a tool call without its answer.
-        var items = memory.items + [user("(\(await hands.whereabouts()))\n\n" + text)]
+        var items = memory.items + [user(await hands.message(text))]
         for _ in 0..<40 {
             try Task.checkCancellation()
             let (new, calls, said) = try parse(try await API.post((base ?? provider.base) + (responses ? "/responses" : "/chat/completions"), body(Self.slim(items)), key: key, name: provider.name))
@@ -375,10 +375,13 @@ enum API {
         return ([message], calls, (message["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
     }
     /// Old screens cost the most and matter the least: keep the latest picture, and only the start of long older results.
-    static func slim(_ items: [[String: Any]]) -> [[String: Any]] {
+    nonisolated static func slim(_ items: [[String: Any]]) -> [[String: Any]] {
         let lastPicture = items.lastIndex { $0["content"] is [[String: Any]] && $0["role"] as? String == "user" }
+        let request = items.lastIndex { $0["content"] is String && $0["role"] as? String == "user" }
         return items.enumerated().map { i, item in
             var item = item
+            // Windows sent along with earlier requests are out of date.
+            if i != request, item["role"] as? String == "user", let s = item["content"] as? String, let at = s.range(of: Hands.mark) { item["content"] = String(s[..<at.lowerBound]) }
             if i != lastPicture, item["role"] as? String == "user", item["content"] is [[String: Any]] { item["content"] = "(an older picture, removed)" }
             guard i < items.count - 8 else { return item }
             for k in ["content", "output"] where item["role"] as? String == "tool" || item["type"] as? String == "function_call_output" {

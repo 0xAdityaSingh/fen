@@ -174,8 +174,8 @@ import AppKit
         let (stream, feed) = AsyncStream<[String: Any]>.makeStream()
         events = feed
         defer { events = nil }
-        let where_ = await agent.hands.whereabouts()
-        let turn = (try await ask("turn/start", ["threadId": id, "input": [["type": "text", "text": "(\(where_))\n\n" + text, "text_elements": [Any]()] as [String: Any]]])["turn"] as? [String: Any])?["id"] as? String ?? ""
+        let message = await agent.hands.message(text)
+        let turn = (try await ask("turn/start", ["threadId": id, "input": [["type": "text", "text": message, "text_elements": [Any]()] as [String: Any]]])["turn"] as? [String: Any])?["id"] as? String ?? ""
         var finished = false
         defer { if !finished { Task { _ = try? await ask("turn/interrupt", ["threadId": id, "turnId": turn], seconds: 5) } } }
 

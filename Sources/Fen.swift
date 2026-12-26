@@ -615,8 +615,7 @@ struct Claude {
         Self.spare = nil
         return try await withTaskCancellationHandler {
             defer { if p.isRunning { p.terminate() }; Self.tidy(current, after: p) }
-            let note = await hands.whereabouts()
-            try line.send(["type": "user", "message": ["role": "user", "content": "(\(note))\n\n" + text]])
+            try line.send(["type": "user", "message": ["role": "user", "content": await hands.message(text)]])
             for try await said in line.output.fileHandleForReading.bytes.lines {
                 guard let m = try? JSONSerialization.jsonObject(with: Data(said.utf8)) as? [String: Any] else { continue }
                 if let id = m["session_id"] as? String { current = id; onSession(id) }
@@ -793,6 +792,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
     /// After a break, start fresh: old screens would only cost more and confuse.
     private func freshen() { if Date.now.timeIntervalSince(lastUsed) > 600 { forget() } }
     private func warmUp() {
+        if Hands.sendsWindow, let front, !Guard.isPrivate(front), !hiddenApps.contains(front.bundleIdentifier ?? "") { Task { [screen] in try? await screen.wake(front.processIdentifier) } }
         guard brains.provider == .claude, brains.connected.contains(.claude), let model = brains.model else { return }
         freshen()
         Claude.warm(name: look.displayName, model: model, session: session)
