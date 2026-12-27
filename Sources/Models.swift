@@ -62,6 +62,8 @@ enum Vault {
     private(set) var picks: [String: String]
     private(set) var names: [String: String]    // what a service calls its models
     private(set) var notes: [String: String] = [:]  // and says about them
+    private(set) var levels: [String: [String]] = [:]  // how hard each one can be asked to think, as its service lists it
+    private(set) var efforts: [String: String]  // what the user chose; nothing means the service decides
     let chatgpt = ChatGPT()
     @ObservationIgnored var onChange: () -> Void = {}
 
@@ -73,12 +75,28 @@ enum Vault {
         provider = d.string(forKey: "provider").flatMap(Provider.init) ?? .claude
         picks = d.dictionary(forKey: "models") as? [String: String] ?? [:]
         names = d.dictionary(forKey: "names") as? [String: String] ?? [:]
+        efforts = d.dictionary(forKey: "efforts") as? [String: String] ?? [:]
         // Remembered so the menu needn't open the Keychain just to draw itself.
         connected = Set((d.stringArray(forKey: "connected") ?? []).compactMap(Provider.init))
     }
     var model: String? { pick(provider) }
     func pick(_ p: Provider) -> String? { picks[p.rawValue] ?? (p == .claude ? Self.first : nil) }
-    var summary: String { connected.contains(provider) ? model.map { title($0, provider) } ?? "Choose a model" : "Not connected" }
+    var summary: String { connected.contains(provider) ? model.map { title($0, provider) + (effort.map { " · " + Self.level($0) } ?? "") } ?? "Choose a model" : "Not connected" }
+
+    var effort: String? { model.flatMap { efforts[Self.slot(provider, $0)] } }
+    private static func slot(_ p: Provider, _ model: String) -> String { p.rawValue + "/" + model }
+    /// Services reached with a key, and Ollama, don't list theirs, so they get the three levels their shared format has.
+    func levels(_ p: Provider, _ model: String) -> [String] { [.claude, .chatgpt].contains(p) ? levels[Self.slot(p, model)] ?? [] : Array(Self.scale[1...3]) }
+    func think(_ level: String?, _ p: Provider, _ model: String) {
+        efforts[Self.slot(p, model)] = level
+        save()
+        // A ChatGPT conversation holds on to its last level, so going back to automatic needs a new one.
+        if p == .chatgpt, level == nil { chatgpt.forget() }
+    }
+    /// Lightest first. Anything else a service lists is a way of working rather than a level, such as handing the job to helpers, which Fen doesn't allow.
+    nonisolated private static let scale = ["minimal", "low", "medium", "high", "xhigh", "max"]
+    nonisolated static func known(_ all: [String]) -> [String] { scale.filter(all.contains) }
+    nonisolated static func level(_ s: String) -> String { s == "xhigh" ? "Extra high" : s.capitalized }
     func title(_ model: String, _ p: Provider) -> String { [.claude, .chatgpt].contains(p) ? names[model] ?? Self.pretty(model) : Self.pretty(model) }
     /// "google/gemini-3.1-flash-lite" → "Gemini 3.1 Flash Lite"
     nonisolated static func pretty(_ id: String) -> String {
@@ -99,6 +117,7 @@ enum Vault {
         d.set(picks, forKey: "models")
         d.set(connected.filter { $0.needsKey || $0 == .chatgpt }.map(\.rawValue), forKey: "connected")
         d.set(names, forKey: "names")
+        d.set(efforts, forKey: "efforts")
     }
     private func mark(_ p: Provider, _ on: Bool) {
         if on { connected.insert(p) } else { connected.remove(p) }
@@ -122,17 +141,17 @@ enum Vault {
         let ask = #"{"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}"# + "\n"
         let r = await Shell.run(path, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--setting-sources", "", "--strict-mcp-config", "--tools", ""], seconds: 20, errors: false, input: ask, most: 1_000_000)
         let found = Self.claudeModels(r.output)
-        for m in found { names[m.id] = m.name; notes[m.id] = m.about }
+        for m in found { names[m.id] = m.name; notes[m.id] = m.about; levels[Self.slot(.claude, m.id)] = m.levels }
         models[.claude] = found.isEmpty ? [Self.first] : found.map(\.id)
         save()
     }
     /// The current ones first, then older ones. "default" is one of the others under another name.
-    nonisolated static func claudeModels(_ lines: String) -> [(id: String, name: String, about: String)] {
+    nonisolated static func claudeModels(_ lines: String) -> [(id: String, name: String, about: String, levels: [String])] {
         let all = lines.split(separator: "\n").compactMap { ((try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any])?["response"] as? [String: Any] }.compactMap { ($0["response"] as? [String: Any])?["models"] as? [[String: Any]] }.first ?? []
         let old = { (m: [String: Any]) in m["overflow"] as? Bool == true }
         return (all.filter { !old($0) } + all.filter(old)).compactMap { m in
             guard let id = m["value"] as? String, id != "default" else { return nil }
-            return (id, m["displayName"] as? String ?? pretty(id), m["description"] as? String ?? "")
+            return (id, m["displayName"] as? String ?? pretty(id), m["description"] as? String ?? "", known(m["supportedEffortLevels"] as? [String] ?? []))
         }
     }
     private nonisolated static func claudeSignedIn() async -> Bool {
@@ -173,7 +192,7 @@ enum Vault {
     }
     private func loadChatGPT() async throws {
         let all = try await chatgpt.models()
-        for m in all { names[m.id] = m.name }
+        for m in all { names[m.id] = m.name; levels[Self.slot(.chatgpt, m.id)] = Self.known(m.levels) }
         models[.chatgpt] = all.map(\.id)
         save()
     }
@@ -286,6 +305,7 @@ enum API {
 /// The same tools and the same rules as with Claude, over the two formats everyone else speaks.
 @MainActor struct Agent {
     let provider: Provider, model: String, name: String
+    var effort: String? = nil
     let memory: Memory
     let onStep: (String) -> Void
     let approve: (_ title: String, _ detail: String) async -> Bool
@@ -317,7 +337,11 @@ enum API {
         var items = memory.items + [user(await hands.message(text))]
         for _ in 0..<40 {
             try Task.checkCancellation()
-            let (new, calls, said) = try parse(try await API.post((base ?? provider.base) + (responses ? "/responses" : "/chat/completions"), body(Self.slim(items)), key: key, name: provider.name))
+            let json: [String: Any]
+            do { json = try await API.post((base ?? provider.base) + (responses ? "/responses" : "/chat/completions"), body(Self.slim(items)), key: key, name: provider.name) } catch let e as Claude.Failure where effort != nil && ["reasoning", "effort", "thinking"].contains(where: e.message.lowercased().contains) {
+                throw Claude.Failure(message: "This model can’t use that effort level. Set Effort to Automatic in my menu, under Model")
+            }
+            let (new, calls, said) = try parse(json)
             try Task.checkCancellation()
             items += new
             if calls.isEmpty {
@@ -350,11 +374,11 @@ enum API {
         let brief = instructions
         if responses {
             // Nothing is stored on their side, so its private reasoning travels back and forth, encrypted.
-            return ["model": model, "instructions": brief, "input": items, "store": false, "include": ["reasoning.encrypted_content"],
-                    "tools": Self.tools.map { ["type": "function", "name": $0.name, "description": $0.about, "parameters": $0.schema, "strict": false] as [String: Any] }]
+            return (effort.map { ["reasoning": ["effort": $0]] } ?? [:]).merging(["model": model, "instructions": brief, "input": items, "store": false, "include": ["reasoning.encrypted_content"],
+                    "tools": Self.tools.map { ["type": "function", "name": $0.name, "description": $0.about, "parameters": $0.schema, "strict": false] as [String: Any] }]) { $1 }
         }
-        return ["model": model, "messages": [["role": "system", "content": brief]] + items,
-                "tools": Self.tools.map { ["type": "function", "function": ["name": $0.name, "description": $0.about, "parameters": $0.schema] as [String: Any]] as [String: Any] }]
+        return (effort.map { ["reasoning_effort": $0] } ?? [:]).merging(["model": model, "messages": [["role": "system", "content": brief]] + items,
+                "tools": Self.tools.map { ["type": "function", "function": ["name": $0.name, "description": $0.about, "parameters": $0.schema] as [String: Any]] as [String: Any] }]) { $1 }
     }
     private func parse(_ json: [String: Any]) throws -> (items: [[String: Any]], calls: [(id: String, name: String, args: [String: Any])], said: String) {
         func args(_ raw: Any?) -> [String: Any] {

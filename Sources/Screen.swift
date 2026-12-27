@@ -504,18 +504,19 @@ actor Screen {
     /// Without `tick`, nobody is watching, so it goes in at once.
     func type(_ words: String, into it: Item, replace: Bool, tick: (@MainActor (CGRect, String) -> Void)?) async throws {
         guard !it.secure else { throw Problem(message: "That’s a password field. Only the user can fill it in.") }
-        let e = it.element
+        var e = it.element
         let had = get(e, "AXFocused") as? Bool == true
         AXUIElementSetAttributeValue(e, "AXFocused" as CFString, kCFBooleanTrue)
         try await Task.sleep(for: .milliseconds(60))
+        // Let Fen settle beside the cursor before the first letter.
+        if let tick { await tick(caret(e) ?? Self.guess(replace ? "" : value(e), in: it.frame), "") }
+        // Some boxes open, select their text or swap themselves for another once they're focused.
+        if tick != nil || !had { try await Task.sleep(for: .milliseconds(240)) }
+        e = successor(of: e, it)
         let before = value(e), length = value(e).utf16.count
         // Focusing often selects everything, so put the cursor where it should be: at the end, or over all of it.
         if replace { select(e, 0, length) } else if !had { select(e, length, 0) }
 
-        if let tick { // let Fen settle beside the cursor before the first letter
-            await tick(caret(e) ?? Self.guess(replace ? "" : before, in: it.frame), "")
-            try await Task.sleep(for: .milliseconds(240))
-        }
         let pieces = Self.pieces(words, all: tick == nil)
         var typed = "", direct: Bool?
         for piece in pieces {
@@ -528,11 +529,12 @@ actor Screen {
                 direct = now != before && Self.holds(now, piece)
                 if direct == false {
                     guard now == before else { throw Problem(message: "The text came out differently. Look again before going on.") }
-                    if replace { try key("cmd+a") }
+                    if replace { try await selectAll(e) }
                 }
             }
             if direct == false {
                 // These are key presses, so make sure they still land in the right field.
+                e = successor(of: e, it)
                 if let f = element(AXUIElementCreateApplication(pid), "AXFocusedUIElement"), !CFEqual(f, e), text(f, "AXRole") != "AXWebArea" {
                     throw Problem(message: "The cursor moved to another field, so I stopped typing. Look again.")
                 }
@@ -546,9 +548,29 @@ actor Screen {
             }
         }
         try await Task.sleep(for: .milliseconds(120))
-        let after = value(e)
-        // Apps that don't report their text can't be checked.
-        if !after.isEmpty, !Self.holds(after, words) { throw Problem(message: "The text came out differently. Look again and fix it.") }
+        var after = value(e)
+        for _ in 0..<8 where !Self.holds(after, words) { try await Task.sleep(for: .milliseconds(60)); after = value(e) } // some apps report it late
+        // Apps that don't report their text can't be checked. One-line fields do, so an empty one really is empty.
+        if !after.isEmpty || (get(e, "AXValue") is String && ["AXTextField", "AXSearchField", "AXComboBox"].contains(text(e, "AXRole"))), !Self.holds(after, words) { throw Problem(message: "The text came out differently. Look again and fix it.") }
+    }
+    /// The box itself, or the one its page put in its place.
+    private func successor(of e: AXUIElement, _ it: Item) -> AXUIElement {
+        guard let f = element(AXUIElementCreateApplication(pid), "AXFocusedUIElement"), !CFEqual(f, e), get(e, "AXRole") == nil else { return e }
+        let new = describe(f)
+        return !new.secure && new.label == it.label && frame(f).intersects(it.frame) ? f : e
+    }
+    /// Apps select a moment after they're asked. Typing before that loses the first letter, which gets selected and replaced as well.
+    private func selectAll(_ e: AXUIElement) async throws {
+        let all = value(e).utf16.count
+        func done() -> Bool {
+            guard all > 0, let v = get(e, "AXSelectedTextRange"), CFGetTypeID(v) == AXValueGetTypeID() else { return false }
+            var r = CFRange()
+            AXValueGetValue(v as! AXValue, .cfRange, &r)
+            return r.length >= all
+        }
+        if done() { return }
+        try key("cmd+a")
+        for _ in 0..<15 where !done() { try await Task.sleep(for: .milliseconds(20)) }
     }
     /// The field's text exactly as it is, spaces included.
     private func value(_ e: AXUIElement) -> String { get(e, "AXValue") as? String ?? "" }

@@ -198,6 +198,7 @@ struct MenuPanel: View {
                 ForEach(Array(short.enumerated()), id: \.element) { i, m in
                     if i > 0 { Line(inset: 12) }
                     ModelRow(me: me, provider: p, model: m)
+                    if me.brains.provider == p, m == pick { EffortRow(me: me) }
                 }
                 if short.isEmpty { HStack { ProgressView().controlSize(.small); Text("Loading models").font(.system(size: 12)).foregroundStyle(.secondary) }.frame(maxWidth: .infinity).frame(height: 34) }
                 if all.count > short.count {
@@ -416,11 +417,36 @@ struct ProviderPage: View {
             Card {
                 ScrollView { LazyVStack(spacing: 0) { ForEach(shown, id: \.self) { ModelRow(me: me, provider: provider, model: $0) } } }
                     .frame(height: min(272, CGFloat(shown.count) * 34)).scrollBounceBehavior(.basedOnSize)
+                if brains.provider == provider { EffortRow(me: me) }
             }
         }
     }
 }
 
+/// How hard the chosen model thinks.
+private struct EffortRow: View {
+    let me: Assistant
+    var body: some View {
+        let b = me.brains, p = b.provider
+        if let m = b.model, b.models[p] != nil {
+            let all = b.levels(p, m)
+            Line(inset: 12)
+            HStack(spacing: 8) {
+                Text("Effort").font(.system(size: 13))
+                Text(all.isEmpty ? "" : "Higher is slower").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 8)
+                if all.isEmpty { Text("Not offered by this model").font(.system(size: 11)).foregroundStyle(.secondary) } else {
+                    Picker("Effort", selection: Binding(get: { b.effort }, set: { b.think($0, p, m) })) {
+                        Text("Automatic").tag(String?.none)
+                        ForEach(all, id: \.self) { Text(Connections.level($0)).tag(Optional($0)) }
+                    }
+                    .labelsHidden().pickerStyle(.menu).controlSize(.small).fixedSize()
+                }
+            }
+            .padding(.horizontal, 12).frame(height: 36)
+        }
+    }
+}
 private struct ModelRow: View {
     let me: Assistant
     let provider: Provider, model: String

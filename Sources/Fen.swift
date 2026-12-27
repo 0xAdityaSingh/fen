@@ -400,8 +400,9 @@ enum Guard {
         must(Shortcut.target("open Safari and search for cats") == nil && Shortcut.target("what's open") == nil, "shortcuts")
         let apps = [["google chrome"], ["system settings"], ["notes"], ["android studio"], ["visual studio code"], ["code url handler"]]
         must(Shortcut.part("chrome", of: apps) == 0 && Shortcut.part("settings", of: apps) == 1 && Shortcut.part("studio", of: apps) == 3 && Shortcut.part("code", of: apps) == 4 && Shortcut.part("s", of: apps) == nil && Shortcut.part("chrome", of: apps + [["other chrome"]]) == nil && Shortcut.part("the report", of: apps) == nil, "part of a name")
-        let reply = #"{"response":{"response":{"models":[{"value":"default"},{"value":"old","overflow":true},{"value":"new","displayName":"New 2","description":"Fast"}]}}}"#
+        let reply = #"{"response":{"response":{"models":[{"value":"default"},{"value":"old","overflow":true},{"value":"new","displayName":"New 2","description":"Fast","supportedEffortLevels":["max","low","ultra"]}]}}}"#
         must(Connections.claudeModels(reply).map(\.id) == ["new", "old"] && Connections.claudeModels(reply)[0].name == "New 2" && Connections.claudeModels("x").isEmpty, "Claude's models")
+        must(Connections.claudeModels(reply).map(\.levels) == [["low", "max"], []], "effort levels")
         checkScreen()
         print("All checks passed")
     }
@@ -519,6 +520,7 @@ struct Claude {
 
     var name: String
     var model: String
+    var effort: String? = nil
     var session: String?
     var onSession: @MainActor (String) -> Void
     var onStep: @MainActor (String) -> Void
@@ -577,19 +579,19 @@ struct Claude {
             try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: message) + Data("\n".utf8))
         }
     }
-    private static func arguments(_ name: String, _ model: String, _ session: String?) -> [String] {
+    private static func arguments(_ name: String, _ model: String, _ effort: String?, _ session: String?) -> [String] {
         ["-p", "--model", model, "--tools", "Bash,Read,Write,Edit,WebSearch", "--setting-sources", "", "--strict-mcp-config",
          "--mcp-config", #"{"mcpServers":{"screen":{"type":"sdk","name":"screen"}}}"#,
          "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
          "--permission-mode", "default", "--permission-prompt-tool", "stdio",
          "--disallowedTools", "Bash(sudo *)", "Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.gnupg/**)", "Read(~/Library/Keychains/**)",
-         "--system-prompt", brief(name)] + (session.map { ["--resume", $0] } ?? [])
+         "--system-prompt", brief(name)] + (effort.map { ["--effort", $0] } ?? []) + (session.map { ["--resume", $0] } ?? [])
     }
     /// Started while the user is still talking, which saves about half a second. Nothing is sent until there's a request.
     @MainActor private static var spare: Line?
-    @MainActor static func warm(name: String, model: String, session: String?) {
+    @MainActor static func warm(name: String, model: String, effort: String?, session: String?) {
         cool()
-        warming = Task { await tidying?.value; if !Task.isCancelled { spare = try? Line(arguments(name, model, session)) } }
+        warming = Task { await tidying?.value; if !Task.isCancelled { spare = try? Line(arguments(name, model, effort, session)) } }
     }
     @MainActor private static var warming: Task<Void, Never>?
     /// Pictures are taken out once a request is over, and before the next one opens the same conversation.
@@ -604,7 +606,7 @@ struct Claude {
     @MainActor static func cool() { warming?.cancel(); warming = nil; if let p = spare?.process, p.isRunning { p.terminate() }; spare = nil }
 
     @MainActor func run(_ text: String) async throws -> String {
-        let arguments = Self.arguments(name, model, session)
+        let arguments = Self.arguments(name, model, effort, session)
         await Self.warming?.value
         await Self.tidying?.value
         // Nothing answers it while it waits, and past MCP_TIMEOUT it may give up on the screen tools, so only a recent one will do.
@@ -795,7 +797,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
         if Hands.sendsWindow, let front, !Guard.isPrivate(front), !hiddenApps.contains(front.bundleIdentifier ?? "") { Task { [screen] in try? await screen.wake(front.processIdentifier) } }
         guard brains.provider == .claude, brains.connected.contains(.claude), let model = brains.model else { return }
         freshen()
-        Claude.warm(name: look.displayName, model: model, session: session)
+        Claude.warm(name: look.displayName, model: model, effort: brains.effort, session: session)
     }
     /// A new conversation: another model can't read the last one's.
     private func forget() { session = nil; memory = Memory(); brains.chatgpt.forget() }
@@ -954,10 +956,10 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
                                   question: { await self.question($0, $1) })
                 guard let model = brains.model else { throw Claude.Failure(message: "Choose a model in my menu first") }
                 if brains.provider == .claude {
-                    answer = try await Claude(name: look.displayName, model: model, session: session, onSession: { self.session = $0 },
+                    answer = try await Claude(name: look.displayName, model: model, effort: brains.effort, session: session, onSession: { self.session = $0 },
                                               onStep: { self.show(.working, $0) }, approve: { await self.approve($0, $1) }, hands: hands).run(text)
                 } else {
-                    let agent = Agent(provider: brains.provider, model: model, name: look.displayName, memory: memory,
+                    let agent = Agent(provider: brains.provider, model: model, name: look.displayName, effort: brains.effort, memory: memory,
                                              onStep: { self.show(.working, $0) }, approve: { await self.approve($0, $1) }, hands: hands)
                     answer = brains.provider == .chatgpt ? try await brains.chatgpt.run(text, with: agent) : try await agent.run(text)
                 }

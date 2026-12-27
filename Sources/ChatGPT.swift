@@ -146,11 +146,11 @@ import AppKit
             }
         }
     }
-    func models() async throws -> [(id: String, name: String)] {
+    func models() async throws -> [(id: String, name: String, levels: [String])] {
         try await start()
         let all = try await ask("model/list", ["limit": 50, "includeHidden": false])["data"] as? [[String: Any]] ?? []
         let sorted = all.filter { $0["isDefault"] as? Bool == true } + all.filter { $0["isDefault"] as? Bool != true }
-        return sorted.compactMap { m in (m["model"] ?? m["id"]).flatMap { $0 as? String }.map { ($0, m["displayName"] as? String ?? $0) } }
+        return sorted.compactMap { m in (m["model"] ?? m["id"]).flatMap { $0 as? String }.map { ($0, m["displayName"] as? String ?? $0, (m["supportedReasoningEfforts"] as? [[String: Any]] ?? []).compactMap { $0["reasoningEffort"] as? String }) } }
     }
 
     // MARK: A request
@@ -175,7 +175,7 @@ import AppKit
         events = feed
         defer { events = nil }
         let message = await agent.hands.message(text)
-        let turn = (try await ask("turn/start", ["threadId": id, "input": [["type": "text", "text": message, "text_elements": [Any]()] as [String: Any]]])["turn"] as? [String: Any])?["id"] as? String ?? ""
+        let turn = (try await ask("turn/start", ["threadId": id, "input": [["type": "text", "text": message, "text_elements": [Any]()] as [String: Any]]].merging(agent.effort.map { ["effort": $0] } ?? [:]) { $1 })["turn"] as? [String: Any])?["id"] as? String ?? ""
         var finished = false
         defer { if !finished { Task { _ = try? await ask("turn/interrupt", ["threadId": id, "turnId": turn], seconds: 5) } } }
 
