@@ -40,7 +40,7 @@ import SwiftUI
         touch()
     }
 
-    private static func here() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
+    static func here() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
     private static func flip(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: (NSScreen.screens.first?.frame.maxY ?? 0) - r.maxY, width: r.width, height: r.height) }
     private static func area(_ s: NSScreen) -> CGRect { flip(s.frame) }
     private static func usable(_ s: NSScreen) -> CGRect { flip(s.visibleFrame) }
@@ -67,23 +67,46 @@ import SwiftUI
     func ghost(_ on: Bool) { ghosted = on; touch() }
     @ObservationIgnored private var ghosted = false
     @ObservationIgnored private var feeling: Task<Void, Never>?
+    @ObservationIgnored var onFeel: (() -> Void)?
     /// The bubble as drawn, within its window. Empty when there isn't one.
     @ObservationIgnored var bubbleBox = CGRect.zero { didSet { touch() } }
 
     /// Whether the mouse is on the bubble.
     var underMouse: Bool { bubble?.ignoresMouseEvents == false }
+    /// Where the visible bubble sits on screen, or `.zero` when hidden.
+    var bubbleRect: CGRect { Self.bubbleRect(bubbleBox, dot: dot, onLeft: onLeft, low: low) }
+    static func bubbleRect(_ box: CGRect, dot: CGPoint, onLeft: Bool, low: Bool) -> CGRect {
+        guard !box.isEmpty else { return .zero }
+        let size = Self.bubbleSize
+        let corner = CGPoint(x: onLeft ? dot.x + 30 : dot.x - 30 - size.width, y: low ? dot.y + 32 - size.height : dot.y - 32)
+        return box.offsetBy(dx: corner.x, dy: corner.y)
+    }
+    /// Whether `m` is on Fen, on its bubble, or crossing the gap between them.
+    static func keepsHover(_ m: CGPoint, dot: CGPoint, bubble: CGRect) -> Bool {
+        if hypot(m.x - dot.x, m.y - dot.y) < 40 { return true }
+        guard !bubble.isEmpty else { return false }
+        let pad = bubble.insetBy(dx: -12, dy: -14)
+        if pad.contains(m) { return true }
+        let x0 = bubble.minX >= dot.x ? dot.x : bubble.maxX
+        let x1 = bubble.minX >= dot.x ? bubble.minX : dot.x
+        let y0 = min(dot.y - 34, pad.minY), y1 = max(dot.y + 34, pad.maxY)
+        return CGRect(x: x0, y: y0, width: max(0, x1 - x0), height: y1 - y0).contains(m)
+    }
     /// Only what can be seen catches clicks. Both windows are mostly empty, and AppKit would let that
     /// emptiness block whatever is underneath, so they're solid only while the mouse is on Fen or its bubble.
-    func touch() {
-        let m = Self.here(), size = Self.bubbleSize
-        let corner = CGPoint(x: onLeft ? dot.x + 30 : dot.x - 30 - size.width, y: low ? dot.y + 32 - size.height : dot.y - 32)
+    func touch(_ point: CGPoint? = nil) {
+        let m = point ?? Self.here()
         let onDot = !ghosted && pen == nil && (carried || hypot(m.x - dot.x, m.y - dot.y) < 29)
-        let onBubble = !ghosted && !carried && bubbleBox.offsetBy(dx: corner.x, dy: corner.y).contains(m)
+        let onBubble = !ghosted && !carried && bubbleRect.contains(m)
         if body?.ignoresMouseEvents != !onDot { body?.ignoresMouseEvents = !onDot }
         if bubble?.ignoresMouseEvents != !onBubble { bubble?.ignoresMouseEvents = !onBubble }
         // Mouse events may stop arriving while it's over us, so keep an eye on it until it leaves.
         if onDot || onBubble, feeling == nil {
-            feeling = Task { try? await Task.sleep(for: .milliseconds(60)); feeling = nil; touch() }
+            feeling = Task {
+                try? await Task.sleep(for: .milliseconds(30))
+                feeling = nil
+                if let onFeel { onFeel() } else { touch() }
+            }
         }
     }
 
@@ -297,6 +320,53 @@ import SwiftUI
                     touch()
                     UserDefaults.standard.set([Double(spot.x), Double(spot.y)], forKey: "spot")
                     return
+                }
+            }
+        }
+    }
+
+    static func check() {
+        let dot = CGPoint(x: 500, y: 500)
+        Guard.must(bubbleRect(.zero, dot: dot, onLeft: true, low: true) == .zero, "empty bubble rect")
+        Guard.must(keepsHover(CGPoint(x: dot.x + 39, y: dot.y), dot: dot, bubble: .zero), "near dot without bubble")
+        Guard.must(!keepsHover(CGPoint(x: dot.x + 41, y: dot.y), dot: dot, bubble: .zero), "outside dot without bubble")
+
+        let bw: CGFloat = 215, bh: CGFloat = 32, inset: CGFloat = 12
+        for onLeft in [true, false] {
+            for low in [true, false] {
+                let bx = onLeft ? inset : Self.bubbleSize.width - inset - bw
+                let by = low ? Self.bubbleSize.height - inset - bh : inset
+                let box = CGRect(x: bx, y: by, width: bw, height: bh)
+                let rect = bubbleRect(box, dot: dot, onLeft: onLeft, low: low)
+                let side = "(\(onLeft), \(low))"
+                if onLeft { Guard.must(rect.minX == dot.x + 42, "minX \(side)") }
+                else { Guard.must(rect.maxX == dot.x - 42, "maxX \(side)") }
+                if low { Guard.must(rect.maxY == dot.y + 20, "maxY \(side)") }
+                else { Guard.must(rect.minY == dot.y - 20, "minY \(side)") }
+
+                let target = CGPoint(x: onLeft ? rect.maxX - 40 : rect.minX + 40, y: rect.midY)
+                for sy in [-32.0, 0.0, 32.0] {
+                    let start = CGPoint(x: dot.x, y: dot.y + sy)
+                    for step in 0...40 {
+                        let t = CGFloat(step) / 40
+                        let p = CGPoint(x: start.x + (target.x - start.x) * t, y: start.y + (target.y - start.y) * t)
+                        Guard.must(keepsHover(p, dot: dot, bubble: rect), "path \(side) sy=\(sy) t=\(t) p=\(p)")
+                    }
+                }
+                let gap = CGPoint(x: onLeft ? dot.x + 41 : dot.x - 41, y: rect.midY)
+                Guard.must(keepsHover(gap, dot: dot, bubble: rect), "gap \(side)")
+
+                let awayX = onLeft ? dot.x - 45 : dot.x + 45
+                let pastX = onLeft ? rect.maxX + 20 : rect.minX - 20
+                for bad in [
+                    CGPoint(x: awayX, y: dot.y),
+                    CGPoint(x: dot.x, y: dot.y - 45),
+                    CGPoint(x: dot.x, y: dot.y + 45),
+                    CGPoint(x: rect.midX, y: rect.minY - 25),
+                    CGPoint(x: rect.midX, y: rect.maxY + 25),
+                    CGPoint(x: pastX, y: rect.midY),
+                ] {
+                    Guard.must(!keepsHover(bad, dot: dot, bubble: rect), "outside \(side) p=\(bad)")
                 }
             }
         }
