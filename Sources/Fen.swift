@@ -757,6 +757,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
     var sounds = Sound.on { didSet { Sound.on = sounds; Sound.done.play() } }
     @ObservationIgnored var onShown: () -> Void = {}
     @ObservationIgnored private var nap: Task<Void, Never>?
+    @ObservationIgnored private var linger: Task<Void, Never>?
     @ObservationIgnored private var looked = Date.distantPast
     private var session: String?
     private var lastUsed = Date.now
@@ -777,6 +778,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
     init() {
         brains.onChange = { [weak self] in self?.forget() }
         brains.say = { [weak self] in guard let self, !busy else { return }; flash($0) }
+        guide.onFeel = { [weak self] in self?.watch(Guide.here()) }
         front = NSWorkspace.shared.frontmostApplication
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
@@ -801,11 +803,13 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
     private func forget() { session = nil; memory = Memory(); brains.chatgpt.forget() }
 
     private func show(_ p: Phase, _ text: String = "") {
+        if p != .rest { linger?.cancel(); linger = nil; if hovering { hovering = false } }
         withAnimation(.spring(duration: 0.38, bounce: 0.16)) { phase = p; caption = text }
         wait(p, text)
         if p != .working { guide.park() } // stay put, so its bubble can be read and clicked
         stir()
         onShown()
+        if p == .rest { watch(Guide.here()) }
     }
     /// How long before it gets its knitting out: at once when it's waiting for something to happen, a bit later when a step or the user is taking a while.
     nonisolated static func patience(_ p: Phase, _ text: String) -> Double? {
@@ -851,13 +855,37 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
     }
     /// Eyes on the mouse. A sleeping Fen stirs only when it comes close.
     func watch(_ m: CGPoint) {
-        guide.touch()
+        guide.touch(m)
         guard phase == .rest, !guide.carried else { return }
         let dx = m.x - guide.dot.x, dy = m.y - guide.dot.y, far = hypot(dx, dy), near = far < 40
-        if near != hovering { hovering = near }
+        let stay = hovering && !guide.marks.isEmpty && Guide.keepsHover(m, dot: guide.dot, bubble: guide.bubbleRect)
+        if near || stay {
+            linger?.cancel(); linger = nil
+            if !hovering { hovering = true }
+        } else if hovering {
+            if guide.marks.isEmpty {
+                linger?.cancel(); linger = nil
+                hovering = false
+            } else if linger == nil {
+                // Give a brief moment when crossing from Fen to “Clear drawings” before closing.
+                linger = Task {
+                    try? await Task.sleep(for: .milliseconds(220))
+                    linger = nil
+                    guard !Task.isCancelled, phase == .rest, !guide.carried else { return }
+                    let now = Guide.here()
+                    guide.touch(now)
+                    if guide.marks.isEmpty || !Guide.keepsHover(now, dot: guide.dot, bubble: guide.bubbleRect) { hovering = false }
+                }
+            }
+        }
         guard seen, !dozing, hobby == nil, Date.now.timeIntervalSince(looked) > 0.3 else { return } // a glance now and then reads the same and costs far less
         let pull = min(1, far / 140) / max(far, 1), new = CGSize(width: dx * pull, height: dy * pull)
         if abs(new.width - gaze.width) + abs(new.height - gaze.height) > 0.3 { looked = .now; gaze = new }
+    }
+    func clearDrawings() {
+        guide.wipe()
+        linger?.cancel(); linger = nil
+        hovering = false
     }
     /// Show a message long enough to read, then go back to listening or resting.
     private func flash(_ text: String, upset: Bool = false) {
@@ -1385,7 +1413,7 @@ struct Bubble: View {
                 Text("Talk").font(.system(size: 12.5, weight: .medium))
                 Text(me.keys.rawValue).font(.system(size: 12.5)).foregroundStyle(.white.opacity(0.55))
                 if !me.guide.marks.isEmpty {
-                    Button { me.guide.wipe() } label: { Text("Clear drawings").font(.system(size: 12, weight: .medium)).padding(.horizontal, 9).frame(height: 22).background(.white.opacity(0.15), in: .capsule).contentShape(.capsule) }
+                    Button { me.clearDrawings() } label: { Text("Clear drawings").font(.system(size: 12, weight: .medium)).padding(.horizontal, 9).frame(height: 22).background(.white.opacity(0.15), in: .capsule).contentShape(.capsule) }
                         .buttonStyle(.plain).padding(.leading, 4).padding(.trailing, -7)
                 }
             }
@@ -1577,7 +1605,7 @@ final class BodyHost: NSHostingView<DotBody> {
     @objc private func place() { me.guide.recheck(); show() }
     /// Hidden Fens still turn up when called.
     private func show() { for w in windows { if me.shown || me.phase != .rest || me.tour != nil || me.news != nil { w.orderFrontRegardless() } else { w.orderOut(nil) } } }
-    private func hover() { me.watch(CGEvent(source: nil)?.location ?? .zero) }
+    private func hover() { me.watch(Guide.here()) }
     /// Works from any app. A Carbon hot key needs no Accessibility permission.
     private func listenForHotKey() {
         var pressed = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
@@ -1606,6 +1634,7 @@ final class BodyHost: NSHostingView<DotBody> {
             for c in Look.Character.allCases { Guard.must(Studio.shared?.photograph(Look(character: c), Face(), pixels: 64) != nil, "drawing \(c)") }
             for s in [Sound.listen, .rest, .click, .ask, .done, .oops] { Guard.must((NSSound(data: s.wav)?.duration ?? 0) > 0.3, "sound \(s)") }
             Updates.check()
+            Guide.check()
             Mark.check()
             Tidy.check()
             Guard.check()
