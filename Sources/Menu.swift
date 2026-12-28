@@ -12,6 +12,7 @@ struct MenuPanel: View {
     @State private var canUse = AXIsProcessTrusted()
     @State private var canPicture = CGPreflightScreenCaptureAccess()
     @AppStorage("sendsWindow") private var sendsWindow = false
+    @AppStorage("allowAll") private var allowAll = false
     @State private var atLogin = SMAppService.mainApp.status == .enabled
     @FocusState private var asking: Bool
     @Environment(\.dismiss) private var dismiss
@@ -75,7 +76,7 @@ struct MenuPanel: View {
             Line()
             Row("Appearance", icon: "paintpalette", dot: me.look) { go(.looks) }
             Line()
-            Row("Access", icon: "hand.raised", value: canUse ? (canPicture ? "On" : "Pictures off") : "Needs you", attention: !canUse) { go(.access) }
+            Row("Access", icon: "hand.raised", value: canUse ? (allowAll ? "Allow all" : canPicture ? "On" : "Pictures off") : "Needs you", attention: !canUse || allowAll) { go(.access) }
         }
         Spacer(minLength: 0)
         Card {
@@ -251,6 +252,8 @@ struct MenuPanel: View {
         }
         Card { Switch("Send the window with each request", icon: "bolt", isOn: $sendsWindow) }
         Note("Faster when you ask about what’s in front of you. Your model then gets the words in that window every time, even when they’re not needed. Never pictures, password boxes or hidden apps.")
+        Card { Switch("Dangerously allow all", icon: "exclamationmark.shield", tint: allowAll ? .orange : nil, isOn: $allowAll) }
+        Note("Runs commands, edits files and clicks without asking. Still blocks sudo, passwords and keys, and still asks before deleting or paying.")
         if let app = me.front, let id = app.bundleIdentifier, let name = app.localizedName {
             let blocked = Guard.isPrivate(app)
             Card {
@@ -508,13 +511,16 @@ private struct Row: View {
     }
 }
 private struct Switch: View {
-    var title: String, icon: String
+    var title: String, icon: String, tint: Color?
     @Binding var isOn: Bool
-    init(_ title: String, icon: String, isOn: Binding<Bool>) { self.title = title; self.icon = icon; _isOn = isOn }
+    init(_ title: String, icon: String, tint: Color? = nil, isOn: Binding<Bool>) { self.title = title; self.icon = icon; self.tint = tint; _isOn = isOn }
     var body: some View {
         Toggle(isOn: $isOn) {
             HStack(spacing: 9) {
-                Image(systemName: icon).font(.system(size: 12.5)).foregroundStyle(.secondary).frame(width: 18)
+                Group {
+                    if let tint { Image(systemName: icon).foregroundStyle(tint) } else { Image(systemName: icon).foregroundStyle(.secondary) }
+                }
+                .font(.system(size: 12.5)).frame(width: 18)
                 Text(title).font(.system(size: 13)).lineLimit(1)
                 Spacer(minLength: 8)
             }

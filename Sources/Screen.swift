@@ -743,11 +743,15 @@ extension Guard {
         let fills = parts.contains { ((Bundle(url: $0)?.infoDictionary?["NSExtension"] as? [String: Any])?["NSExtensionPointIdentifier"] as? String)?.hasPrefix("com.apple.authentication-services-credential-provider") == true }
         return (shell, fills && !web)
     }
-    // English words. In other languages, `foreign` lets the model's judgment count.
-    private static let serious: Set<String> = [
-        "send", "delete", "erase", "buy", "pay", "purchase", "order", "checkout", "submit", "post", "publish", "tweet", "transfer", "withdraw", "donate", "bid",
-        "install", "uninstall", "authorize", "grant", "deactivate", "deploy", "merge", "call", "empty", "sign", "confirm", "remove", "reset", "replace", "repost", "retweet", "leave", "invite", "permanently", "everyone",
+    /// Deletion and money: still ask even when Allow All is turned on.
+    private static let critical: Set<String> = [
+        "delete", "erase", "remove", "empty", "reset", "uninstall", "deactivate", "permanently", "trash",
+        "buy", "pay", "purchase", "order", "checkout", "transfer", "withdraw", "donate", "bid",
     ]
+    // English words. In other languages, `foreign` lets the model's judgment count.
+    private static let serious: Set<String> = critical.union([
+        "send", "submit", "post", "publish", "tweet", "install", "authorize", "grant", "deploy", "merge", "call", "sign", "confirm", "replace", "repost", "retweet", "leave", "invite", "everyone",
+    ])
     /// Usually free and easy to undo, so these ask only on a page that's about paying.
     private static let paid: Set<String> = ["subscribe", "book", "reserve", "upgrade", "continue", "start", "join", "agree"]
     static func isPaying(_ page: String) -> Bool {
@@ -756,26 +760,27 @@ extension Guard {
     }
     /// Whether a click is one of the few that need an OK: it reaches someone, costs money, or is hard to take back.
     /// `what` is Claude's description, used only when the thing on screen has no name of its own.
-    static func asksBeforeClicking(role: String, label: String, what: String = "", paying: Bool = false) -> Bool {
+    static func asksBeforeClicking(role: String, label: String, what: String = "", paying: Bool = false, allowAll: Bool = allowAll) -> Bool {
         if ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXRow", "AXDisclosureTriangle"].contains(role) { return false }
         let name = Hands.clean(label.isEmpty ? what : label)
         let words = name.lowercased().split { !$0.isLetter }.map(String.init)
-        if words.isEmpty { return true } // nobody can say what it is
+        if words.isEmpty { return !allowAll } // nobody can say what it is
+        let guarded = allowAll ? critical : serious
         // Signing in or out isn't signing a contract.
-        if words.count > 1, words[0] == "sign", ["in", "out", "up"].contains(words[1]) { return !serious.subtracting(["sign"]).isDisjoint(with: words) }
-        if words.contains("account"), !Set(words).isDisjoint(with: ["close", "cancel", "end"]) { return true }
+        if words.count > 1, words[0] == "sign", ["in", "out", "up"].contains(words[1]) { return !guarded.subtracting(["sign"]).isDisjoint(with: words) }
+        if words.contains("account"), !Set(words).isDisjoint(with: ["close", "cancel", "end", "delete"]) { return true }
         if paying, !paid.isDisjoint(with: words) { return true }
         // Titles of videos, articles and emails can contain any word. Something that acts is short, or starts with what it does.
-        if words.count > (role == "AXLink" ? 3 : 6) { return serious.contains(words[0]) }
-        return !serious.isDisjoint(with: words)
+        if words.count > (role == "AXLink" ? 3 : 6) { return guarded.contains(words[0]) }
+        return !guarded.isDisjoint(with: words)
     }
     /// Whether what's been written goes out with this click, so it's worth showing.
     static func sends(_ label: String) -> Bool {
         !Set(label.lowercased().split { !$0.isLetter }.map(String.init)).isDisjoint(with: ["send", "post", "reply", "submit", "publish", "tweet", "comment", "share", "schedule", "message"])
     }
     /// The same for a shortcut, going by what the app's own menu calls it. A name ending in … only opens a window, which has a button of its own.
-    static func asksBeforeMenu(_ title: String) -> Bool {
-        !title.isEmpty && !title.hasSuffix("…") && !title.lowercased().hasPrefix("undo") && !title.lowercased().hasPrefix("redo") && asksBeforeClicking(role: "AXMenuItem", label: title)
+    static func asksBeforeMenu(_ title: String, allowAll: Bool = allowAll) -> Bool {
+        !title.isEmpty && !title.hasSuffix("…") && !title.lowercased().hasPrefix("undo") && !title.lowercased().hasPrefix("redo") && asksBeforeClicking(role: "AXMenuItem", label: title, allowAll: allowAll)
     }
     /// The words above are English. On a page in another language, the model's own warning counts too.
     static func foreign(_ page: String) -> Bool {
@@ -790,33 +795,41 @@ extension Guard {
         return words.isDisjoint(with: ["search", "find", "filter", "subject"]) && words.contains { w in w.hasSuffix("message") || ["reply", "comment", "chat", "post"].contains(w) }
     }
     /// `page` is the window as last read, or nil if that isn't all of it.
-    static func asksBeforeKey(_ combo: String, focus: (role: String, label: String)?, page: [String]? = nil) -> Bool {
+    static func asksBeforeKey(_ combo: String, focus: (role: String, label: String)?, page: [String]? = nil, allowAll: Bool = allowAll) -> Bool {
         let keys = Set(combo.split(separator: "+").map(String.init)), writing = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXIncrementor"].contains(focus?.role ?? "")
         // Return sends from a message box. In a one-line field it searches or goes. Many message boxes are one-line fields too, so go by their name as well.
         if !keys.isDisjoint(with: ["return", "enter"]) {
             if combo == "shift+return" { return false }
+            if allowAll {
+                if writing { return false }
+                if let focus, ["AXButton", "AXLink", "AXMenuItem", "AXPopUpButton", "AXMenuButton"].contains(focus.role) { return asksBeforeClicking(role: focus.role, label: focus.label, allowAll: true) }
+                return page.map { risky($0, allowAll: true) } ?? false
+            }
             if keys.count > 1 || focus?.role == "AXTextArea" { return true }
             if writing { return talks(focus?.label ?? "") }
             // Elsewhere it presses what's selected, or the window's main button. That matters only if something here does.
             if let focus, ["AXButton", "AXLink", "AXMenuItem", "AXPopUpButton", "AXMenuButton"].contains(focus.role), asksBeforeClicking(role: focus.role, label: focus.label) { return true }
-            return page.map(risky) ?? true
+            return page.map { risky($0, allowAll: false) } ?? true
         }
         // Space presses a button that has been tabbed to.
-        if keys.contains("space"), let focus, focus.role == "AXButton" { return asksBeforeClicking(role: focus.role, label: focus.label) }
+        if keys.contains("space"), let focus, focus.role == "AXButton" { return asksBeforeClicking(role: focus.role, label: focus.label, allowAll: allowAll) }
         // Deleting text is fine; deleting the selected email or file is not.
         if !keys.isDisjoint(with: ["delete", "forwarddelete"]) { return !writing }
         return false
     }
     /// Whether anything in a window reaches someone or can't be undone: a button that says so, or a box for writing to people.
-    static func risky(_ page: [String]) -> Bool {
+    static func risky(_ page: [String], allowAll: Bool = allowAll) -> Bool {
         let all = page.joined(separator: "\n"), items = page.compactMap { $0.wholeMatch(of: #/\[\d+\] ([a-z ]+) "(.*?)"( =.*| \(.*)?/#) }.map { (kind: String($0.1), label: String($0.2)) }
         let paying = isPaying(all)
+        if allowAll {
+            return foreign(all) || items.contains { ["button", "menu"].contains($0.kind) && !$0.label.isEmpty && asksBeforeClicking(role: "AXButton", label: $0.label, paying: paying, allowAll: true) }
+        }
         // Nothing to go by, something that couldn't be read, or words in another language: better ask.
         return items.isEmpty || items.count != page.count(where: { $0.hasPrefix("[") }) || foreign(all) || items.contains { i in
             switch i.kind {
             case "text area": true
             case "text field", "combo box": talks(i.label)
-            case "button", "menu": !i.label.isEmpty && asksBeforeClicking(role: "AXButton", label: i.label, paying: paying)
+            case "button", "menu": !i.label.isEmpty && asksBeforeClicking(role: "AXButton", label: i.label, paying: paying, allowAll: false)
             default: false
             }
         }
@@ -828,31 +841,42 @@ extension Guard {
     }
     static func checkScreen() {
         must(Screen.spot("16", CGRect(x: 110, y: 220, width: 20, height: 20), in: CGRect(x: 10, y: 20, width: 900, height: 900)) == " at 110,210" && Screen.spot("A longer text", .zero, in: .zero).isEmpty, "spot")
-        for l in ["Subscribe", "Subscribe to MrBeast.", "Unsubscribe", "Book", "Follow", "Like this video", "Join"] { must(!asksBeforeClicking(role: "AXButton", label: l), l) }
-        for l in ["Subscribe", "Start free trial", "Book now", "Agree and continue"] { must(asksBeforeClicking(role: "AXButton", label: l, paying: true), l + ", paying") }
-        for l in ["Why I buy old cars at auction", "How to send a rocket to space"] { must(!asksBeforeClicking(role: "AXLink", label: l), l) }
-        for l in ["Buy now", "Delete", "Place your order", "Send message to everyone in the group now"] { must(asksBeforeClicking(role: "AXLink", label: l), l + ", link") }
+        for l in ["Subscribe", "Subscribe to MrBeast.", "Unsubscribe", "Book", "Follow", "Like this video", "Join"] { must(!asksBeforeClicking(role: "AXButton", label: l, allowAll: false), l) }
+        for l in ["Subscribe", "Start free trial", "Book now", "Agree and continue"] { must(asksBeforeClicking(role: "AXButton", label: l, paying: true, allowAll: false), l + ", paying") }
+        for l in ["Why I buy old cars at auction", "How to send a rocket to space"] { must(!asksBeforeClicking(role: "AXLink", label: l, allowAll: false), l) }
+        for l in ["Buy now", "Delete", "Place your order", "Send message to everyone in the group now"] { must(asksBeforeClicking(role: "AXLink", label: l, allowAll: false), l + ", link") }
         must(isPaying("Card number") && isPaying("$9.99/month") && !isPaying("$1 vs $1,000,000 Hotel Room!"), "isPaying")
         must(sends("\u{200E}Send") && sends("Send now") && !sends("Delete"), "sends")
         must(Hands.about("\u{200E}WhatsApp", open: "\u{200E}Mum", fields: [("Message", "Hi")]).hasSuffix("WhatsApp: Mum\n“Hi”"), "about, one field")
         must(Hands.about("Mail", open: "", fields: [("To", "a@b.c"), ("Body", "Hi")]) == "In Mail\nTo: “a@b.c”\nBody: “Hi”", "about, several fields")
-        for l in ["Send", "Delete Mailbox", "Place order", "", "Send message now", "Pay ₹500", "Sign", "Confirm purchase", "Repost", "Leave channel", "Invite 40 people", "Share note with everyone", "Close account"] { must(asksBeforeClicking(role: "AXButton", label: l), l) }
-        for l in ["Reply", "Compose", "Refresh", "Next page", "OK", "Continue", "Save", "Sign in", "Close", "Share", "Account", "Add account"] { must(!asksBeforeClicking(role: "AXButton", label: l), l) }
-        must(!asksBeforeClicking(role: "AXTextField", label: "") && asksBeforeClicking(role: "", label: "", what: "the send icon") && !asksBeforeClicking(role: "", label: "", what: "play button"), "!asksBeforeClicking(role: 'AXTextField',")
-        must(asksBeforeClicking(role: "AXButton", label: "Send", what: "a harmless button"), "asksBeforeClicking(role: 'AXButton', lab") // the real name wins
-        must(asksBeforeKey("return", focus: ("AXTextArea", "Message")) && asksBeforeKey("return", focus: nil) && asksBeforeKey("cmd+return", focus: ("AXTextField", "To")) && asksBeforeKey("delete", focus: ("AXRow", "")), "asksBeforeKey('return', focus: ('AXTextA")
-        must(!asksBeforeKey("return", focus: ("AXTextField", "Address and search bar")) && !asksBeforeKey("cmd+t", focus: nil) && !asksBeforeKey("delete", focus: ("AXTextArea", "")) && !asksBeforeKey("cmd+v", focus: nil), "!asksBeforeKey('return', focus: ('AXText")
-        for l in ["iMessage", "Message", "Add a comment…", "Write a reply"] { must(asksBeforeKey("return", focus: ("AXTextField", l)), "return in " + l) }
-        for l in ["Search messages", "Subject", "Name", ""] { must(!asksBeforeKey("return", focus: ("AXTextField", l)), "return in " + l) }
+        for l in ["Send", "Delete Mailbox", "Place order", "", "Send message now", "Pay ₹500", "Sign", "Confirm purchase", "Repost", "Leave channel", "Invite 40 people", "Share note with everyone", "Close account"] { must(asksBeforeClicking(role: "AXButton", label: l, allowAll: false), l) }
+        for l in ["Reply", "Compose", "Refresh", "Next page", "OK", "Continue", "Save", "Sign in", "Close", "Share", "Account", "Add account"] { must(!asksBeforeClicking(role: "AXButton", label: l, allowAll: false), l) }
+        must(!asksBeforeClicking(role: "AXTextField", label: "", allowAll: false) && asksBeforeClicking(role: "", label: "", what: "the send icon", allowAll: false) && !asksBeforeClicking(role: "", label: "", what: "play button", allowAll: false), "!asksBeforeClicking(role: 'AXTextField',")
+        must(asksBeforeClicking(role: "AXButton", label: "Send", what: "a harmless button", allowAll: false), "asksBeforeClicking(role: 'AXButton', lab") // the real name wins
+        must(asksBeforeKey("return", focus: ("AXTextArea", "Message"), allowAll: false) && asksBeforeKey("return", focus: nil, allowAll: false) && asksBeforeKey("cmd+return", focus: ("AXTextField", "To"), allowAll: false) && asksBeforeKey("delete", focus: ("AXRow", ""), allowAll: false), "asksBeforeKey('return', focus: ('AXTextA")
+        must(!asksBeforeKey("return", focus: ("AXTextField", "Address and search bar"), allowAll: false) && !asksBeforeKey("cmd+t", focus: nil, allowAll: false) && !asksBeforeKey("delete", focus: ("AXTextArea", ""), allowAll: false) && !asksBeforeKey("cmd+v", focus: nil, allowAll: false), "!asksBeforeKey('return', focus: ('AXText")
+        for l in ["iMessage", "Message", "Add a comment…", "Write a reply"] { must(asksBeforeKey("return", focus: ("AXTextField", l), allowAll: false), "return in " + l) }
+        for l in ["Search messages", "Subject", "Name", ""] { must(!asksBeforeKey("return", focus: ("AXTextField", l), allowAll: false), "return in " + l) }
         let game = ["App: Dia", "heading: Round 2", "[4] button \"Next round\"", "[5] stepper \"Your guess\" = \"40\" (focused)", "[6] link \"Terms\""], mail = game + ["[7] button \"Send\""], chat = game + ["[7] text field \"Message Sam\" = \"\""]
-        must(!asksBeforeKey("return", focus: nil, page: game) && !asksBeforeKey("return", focus: ("AXButton", "Next round"), page: game) && !asksBeforeKey("return", focus: ("AXIncrementor", "Your guess"))
-             && asksBeforeKey("return", focus: nil, page: mail) && asksBeforeKey("return", focus: ("AXWebArea", ""), page: chat) && asksBeforeKey("return", focus: ("AXButton", ""), page: game)
-             && asksBeforeKey("return", focus: ("AXButton", "Delete"), page: game) && asksBeforeKey("return", focus: nil, page: ["App: X"])
-             && asksBeforeKey("return", focus: nil, page: game + ["[8] button \"two\nlines\""]) && asksBeforeKey("return", focus: nil, page: ["text: आपका संदेश तैयार है, भेजने से पहले एक बार जाँच लें", "[1] button \"भेजें\""]), "return in a game")
-        must(asksBeforeKey("space", focus: ("AXButton", "Send")) && !asksBeforeKey("space", focus: ("AXButton", "Play")) && !asksBeforeKey("space", focus: nil) && !asksBeforeKey("space", focus: ("AXTextArea", "Message")), "space")
-        must(asksBeforeMenu("Send") && asksBeforeMenu("Empty Bin") && !asksBeforeMenu("Empty Bin…") && !asksBeforeMenu("Undo Send") && !asksBeforeMenu("New Tab") && !asksBeforeMenu(""), "menu")
+        let deleteDialog = game + ["[7] button \"Delete\""]
+        must(!asksBeforeKey("return", focus: nil, page: game, allowAll: false) && !asksBeforeKey("return", focus: ("AXButton", "Next round"), page: game, allowAll: false) && !asksBeforeKey("return", focus: ("AXIncrementor", "Your guess"), allowAll: false)
+             && asksBeforeKey("return", focus: nil, page: mail, allowAll: false) && asksBeforeKey("return", focus: ("AXWebArea", ""), page: chat, allowAll: false) && asksBeforeKey("return", focus: ("AXButton", ""), page: game, allowAll: false)
+             && asksBeforeKey("return", focus: ("AXButton", "Delete"), page: game, allowAll: false) && asksBeforeKey("return", focus: nil, page: ["App: X"], allowAll: false)
+             && asksBeforeKey("return", focus: nil, page: game + ["[8] button \"two\nlines\""], allowAll: false) && asksBeforeKey("return", focus: nil, page: ["text: आपका संदेश तैयार है, भेजने से पहले एक बार जाँच लें", "[1] button \"भेजें\""], allowAll: false), "return in a game")
+        must(asksBeforeKey("space", focus: ("AXButton", "Send"), allowAll: false) && !asksBeforeKey("space", focus: ("AXButton", "Play"), allowAll: false) && !asksBeforeKey("space", focus: nil, allowAll: false) && !asksBeforeKey("space", focus: ("AXTextArea", "Message"), allowAll: false), "space")
+        must(asksBeforeMenu("Send", allowAll: false) && asksBeforeMenu("Empty Bin", allowAll: false) && !asksBeforeMenu("Empty Bin…", allowAll: false) && !asksBeforeMenu("Undo Send", allowAll: false) && !asksBeforeMenu("New Tab", allowAll: false) && !asksBeforeMenu("", allowAll: false), "menu")
         must(foreign("Möchten Sie diese Nachricht wirklich an alle Empfänger senden oder lieber löschen?") && !foreign("Do you want to send this message to everyone, or delete it instead?") && !foreign("OK"), "foreign")
-        must(!asksBeforeKey("cmd+z", focus: nil), "undo")
+        must(!asksBeforeKey("cmd+z", focus: nil, allowAll: false), "undo")
+
+        // Allow All mode UI guardrails: delete and money still ask, everyday UI clicks/keys pass.
+        for l in ["Delete", "Move to Trash", "Empty Bin", "Buy now", "Pay ₹500", "Place order", "Confirm purchase", "Close account", "Uninstall", "Erase Disk"] { must(asksBeforeClicking(role: "AXButton", label: l, allowAll: true), "allowAll click ask: " + l) }
+        must(asksBeforeClicking(role: "AXButton", label: "Subscribe", paying: true, allowAll: true), "allowAll paying subscribe")
+        for l in ["Send", "Submit", "Post", "Confirm", "Merge", "Install", "", "Subscribe"] { must(!asksBeforeClicking(role: "AXButton", label: l, allowAll: true), "allowAll click allow: " + l) }
+        must(asksBeforeMenu("Empty Bin", allowAll: true) && asksBeforeMenu("Delete Message", allowAll: true) && !asksBeforeMenu("Send", allowAll: true) && !asksBeforeMenu("Merge Pull Request", allowAll: true), "allowAll menu")
+        must(asksBeforeKey("delete", focus: ("AXRow", ""), allowAll: true) && !asksBeforeKey("delete", focus: ("AXTextArea", ""), allowAll: true), "allowAll delete key")
+        must(asksBeforeKey("return", focus: ("AXButton", "Delete"), page: game, allowAll: true) && asksBeforeKey("return", focus: nil, page: deleteDialog, allowAll: true), "allowAll return ask")
+        must(!asksBeforeKey("return", focus: ("AXTextArea", "Message"), allowAll: true) && !asksBeforeKey("cmd+return", focus: ("AXTextField", "To"), allowAll: true) && !asksBeforeKey("return", focus: nil, page: mail, allowAll: true) && !asksBeforeKey("return", focus: ("AXWebArea", ""), page: chat, allowAll: true) && !asksBeforeKey("return", focus: nil, page: nil, allowAll: true), "allowAll return allow")
+        must(asksBeforeKey("space", focus: ("AXButton", "Delete"), allowAll: true) && !asksBeforeKey("space", focus: ("AXButton", "Send"), allowAll: true), "allowAll space")
         must(Screen.changed(from: ["[1] button \"A\"", "text: x", "text: y"], to: ["[1] button \"A\"", "text: x", "text: y"]) == "Nothing visible changed.", "Screen.changed(from: ['[1] button 'A''")
         // Black-out lands on the right spot: a box at the top left of a white picture.
         let white = CGContext(data: nil, width: 100, height: 100, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
@@ -985,7 +1009,7 @@ extension Guard {
             return say(said.map { "The user answered: “\($0)”" } ?? "No answer. Stop here, and say what you still need to know.")
         }
         if tool == "watch", let path = args["folder"] as? String {
-            guard Guard.plain(path) else { throw Screen.Problem(message: "That folder is off limits.") }
+            guard (Guard.allowAll ? Guard.safePath(path) : Guard.plain(path)) else { throw Screen.Problem(message: "That folder is off limits.") }
             let folder = (path as NSString).expandingTildeInPath
             step("Watching \((folder as NSString).lastPathComponent)")
             return say(try await Self.changes(in: folder, for: max(1, min(600, (args["seconds"] as? NSNumber)?.doubleValue ?? 300))))
@@ -1055,7 +1079,8 @@ extension Guard {
             func number(_ k: String) -> Double? { (args[k] as? NSNumber)?.doubleValue }
             guard let x = number("x"), let y = number("y"), let a = number("to_x"), let b = number("to_y") else { throw Screen.Problem(message: "Say from where to where.") }
             let from = try await screen.area(x, y, 0, 0).origin, to = try await screen.area(a, b, 0, 0).origin, what = Self.clean(String((args["what"] as? String ?? "").prefix(60)))
-            if Guard.asksBeforeClicking(role: "", label: what, paying: await screen.paying()) || args["lasting"] as? Bool == true { try await confirm("Drag: \(what.isEmpty ? "something" : what)?", await about(app, sending: false)) }
+            let dragWarn = Guard.allowAll ? await warned(args) : args["lasting"] as? Bool == true
+            if Guard.asksBeforeClicking(role: "", label: what, paying: await screen.paying()) || dragWarn { try await confirm("Drag: \(what.isEmpty ? "something" : what)?", await about(app, sending: false)) }
             try await waitUntilSeen(app)
             step(what.isEmpty ? "Dragging" : what.prefix(1).uppercased() + what.dropFirst())
             try await walk(to: (CGRect(origin: from, size: .zero), true))
