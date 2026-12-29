@@ -4,10 +4,10 @@ import AppKit
 /// It asks macOS for nothing. Without Accessibility already allowed, with the screen locked, or with someone at the Mac, it says so and leaves with 77.
 @MainActor final class Rig {
     let process = Process(), into = Pipe(), from = Pipe()
-    var log: [String] = [], app: NSRunningApplication!, asked: [String] = [], approves = true, run = Run()
+    var log: [String] = [], app: NSRunningApplication!, asked: [String] = [], approves = true, whileAsking: () async -> Void = {}, run = Run()
     let screen = Screen(), guide = Guide()
     lazy var hands = job()
-    func job() -> Hands { run = Run(); return Run.$now.withValue(run) { Hands(screen: screen, front: app, hiddenApps: { [] }, guide: guide, step: { _ in }, approve: { [unowned self] t, _ in asked.append(t); return approves }, question: { [unowned self] t, _ in asked.append(t); return nil }) } }
+    func job() -> Hands { run = Run(); return Run.$now.withValue(run) { Hands(screen: screen, front: app, hiddenApps: { [] }, guide: guide, step: { _ in }, approve: { [unowned self] t, _ in asked.append(t); await whileAsking(); return approves }, question: { [unowned self] t, _ in asked.append(t); return nil }) } }
     init(_ path: String) throws {
         process.executableURL = URL(filePath: path); process.standardInput = into; process.standardOutput = from
         from.fileHandleForReading.readabilityHandler = { h in let t = String(decoding: h.availableData, as: UTF8.self); Task { @MainActor in self.log += t.split(separator: "\n").map(String.init) } }
@@ -40,10 +40,68 @@ import AppKit
         guard (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] == nil else { skip("the screen is locked") }
         guard CommandLine.arguments.contains("--now") || idle() > 5 else { skip("someone is using the Mac") }
         let back = NSWorkspace.shared.frontmostApplication
-        do { try await all(Rig(CommandLine.arguments[1])) } catch { print("couldn't run: \(error)"); exit(1) }
+        do { try await all(Rig(CommandLine.arguments[1])); try await documents(Rig(CommandLine.arguments[2])); try await terminal(Rig(CommandLine.arguments[3])) } catch { print("couldn't run: \(error)"); exit(1) }
         back?.activate()
         print(Kit.failed.isEmpty ? "\nPassed on a real window: \(Kit.checks) checks" : "\nFAILED on a real window: \(Kit.failed.count) of \(Kit.checks) checks")
         exit(Kit.failed.isEmpty ? 0 : 1)
+    }
+    /// And in one that says it runs commands. It runs none: it's a box of text.
+    @MainActor static func terminal(_ r: Rig) async throws {
+        defer { r.process.terminate() }
+        guard await r.until(8, { r.log.contains("ready") }) else { throw Screen.Problem(message: "the fixture didn't start") }
+        r.app = NSRunningApplication(processIdentifier: r.process.processIdentifier)
+        try await Task.sleep(for: .milliseconds(500))
+        let test = Kit.test, expect: (Bool, @autoclosure () -> String) -> Void = { Kit.expect($0, $1()) }
+        func ready(_ text: String) async throws { try await r.fresh(); await r.tell("notes \(text)"); try await r.look() }
+        print("A terminal")
+        await test("words and Return after one OK that shows them. After a no, nothing") {
+            try await ready("$ "); let said = await r.go("type", ["text": "echo hello there", "enter": true]), v = await r.values(); expect(r.asked == ["Type this in fen-fixture and press Return?"] || r.asked.count == 1, "\(r.asked)"); expect(v.contains("notes=$ echo hello there⏎|"), "\(v), \(said)")
+            r.approves = false; await r.go("type", ["text": "ls", "enter": true]); let w = await r.values(); expect(r.asked.count == 2 && w == v, w)
+        }
+        await test("Claude asks for permission while the OK is open: nothing is typed, and no Return") {
+            try await ready("> "); r.whileAsking = { await r.tell("notes Do you want to proceed?⏎❯ 1. Yes⏎  2. No") }; let said = await r.go("type", ["text": "carry on", "enter": true]), v = await r.values(); r.whileAsking = {}
+            expect(said.contains("Only the user") && !v.contains("carry on") && v.contains("2. No|"), "\(v), \(said)")
+        }
+        await test("cd and ls run without a question, rm doesn't") {
+            try await ready("sam@mac ~ % "); await r.go("type", ["text": "cd Desktop && ls", "enter": true]); let v = await r.values(); expect(r.asked.isEmpty && v.contains("% cd Desktop && ls⏎|"), "\(r.asked), \(v)")
+            try await ready("sam@mac ~ % "); r.approves = false; await r.go("type", ["text": "rm -r Desktop", "enter": true]); let w = await r.values(); expect(r.asked.count == 1 && w.contains("% |"), "\(r.asked), \(w)")
+        }
+        await test("the newest lines are read, not the oldest") { try await ready("OLDEST" + String(repeating: "⏎line of output that is long enough to matter", count: 120) + "⏎NEWEST"); expect(r.seen.contains("NEWEST") && !r.seen.contains("OLDEST"), String(r.seen.suffix(200))) }
+    }
+    /// The window again, in an app that says it edits text files.
+    @MainActor static func documents(_ r: Rig) async throws {
+        defer { r.process.terminate() }
+        guard await r.until(8, { r.log.contains("ready") }) else { throw Screen.Problem(message: "the fixture didn't start") }
+        r.app = NSRunningApplication(processIdentifier: r.process.processIdentifier)
+        try await Task.sleep(for: .milliseconds(500))
+        let test = Kit.test, expect: (Bool, @autoclosure () -> String) -> Void = { Kit.expect($0, $1()) }
+        func ready(_ text: String, _ more: String...) async throws { try await r.fresh(); for m in more { await r.tell(m) }; await r.tell("notes \(text)"); try await r.look() }
+        print("A plain document")
+        await test("nine new lines need no OK, and all of them arrive") {
+            try await ready("Packing"); for _ in 0..<9 { let said = await r.go("press", ["keys": "return"]); expect(said.contains("The cursor is in “Notes”, on line"), said) }
+            let v = await r.values(); expect(r.asked.isEmpty && v.contains("notes=Packing" + String(repeating: "⏎", count: 9) + "|"), "asked \(r.asked), \(v)")
+        }
+        await test("with a Send button in the window, every Return asks, and a no presses nothing") {
+            try await ready("Packing", "send"); await r.go("press", ["keys": "return"]); await r.go("press", ["keys": "return"]); expect(r.asked.count == 2, "\(r.asked)")
+            r.approves = false; await r.go("press", ["keys": "return"]); let v = await r.values(); expect(r.asked.count == 3 && v.contains("notes=Packing⏎⏎|"), "\(r.asked.count), \(v)"); await r.tell("nosend")
+        }
+        await test("the keyboard goes to another box while the OK is open: nothing is pressed") {
+            try await ready("Packing", "send"); r.whileAsking = { await r.tell("focus name") }; let said = await r.go("press", ["keys": "return"]), v = await r.values(); r.whileAsking = {}
+            expect(r.asked.count == 1 && v.contains("notes=Packing|") && !said.contains("line 2"), "\(v), \(said)"); await r.tell("nosend")
+        }
+        await test("a heading goes right after the words it was meant for, in one step and without Return") {
+            try await ready("Clothes⏎Rain hat⏎Socks⏎Soap⏎Toothbrush"); let said = await r.go("type", ["item": r.n("Notes", "text area"), "text": "\n\nToiletries", "after": "Socks"]), v = await r.values()
+            expect(v.contains("notes=Clothes⏎Rain hat⏎Socks⏎⏎Toiletries⏎Soap⏎Toothbrush|") && r.asked.isEmpty, "\(v), asked \(r.asked)"); expect(said.contains("on line 5 of 7, at its end, after “Toiletries”"), said)
+            let twice = await r.go("type", ["item": r.n("Notes", "text area"), "text": "X", "before": "So"]), w = await r.values(); expect(twice.contains("more than once") && w == v, "\(twice), \(w)")
+        }
+        await test("a click at a place in a text puts the cursor there") {
+            try await ready("First line⏎Second line⏎Third line"); let it = try await r.screen.item(r.n("Notes", "text area")), was = await r.screen.cursor() ?? ""
+            try await r.screen.press(.init(element: it.element, role: it.role, label: it.label, secure: false, frame: CGRect(x: it.frame.minX + 7, y: it.frame.minY + 6, width: 0, height: 0))); try await Task.sleep(for: .milliseconds(150))
+            let now = await r.screen.cursor() ?? ""; expect(was.contains("line 3") && now.contains("line 1"), "from \(was) to \(now)")
+        }
+        await test("selected text is noticed, by how much and not what") { try await ready("Packing list"); await r.go("press", ["keys": "cmd+a"]); let w = await r.hands.whereabouts(); expect(w.contains("with 12 characters of text selected") && !w.contains("Packing"), w) }
+        await test("Spotlight's keys aren't pressed at an app") { try await ready("Packing"); let said = await r.go("press", ["keys": "cmd+space"]); expect(said.contains("open_app"), said) }
+        await test("the log says what happened, without what was written") { let all = r.run.trace.joined(separator: "\n"); expect(!all.isEmpty && !all.contains("Packing"), all) }
     }
     @MainActor static func all(_ r: Rig) async throws {
         defer { r.process.terminate() }

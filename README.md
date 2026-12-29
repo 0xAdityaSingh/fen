@@ -103,6 +103,7 @@ The first build makes a signing certificate that only your Mac uses, so macOS re
 | Use your mouse while it works | Just move it. Fen waits, and carries on when you stop |
 | Move it | Drag it |
 | Close one note | Point at it, then click its × |
+| Choose when your model gets pictures | Menu bar, then **Access**, then **Send pictures** |
 | Hear answers | Menu bar, then **Access**, then **Speak answers**. It stops when you talk, type or press Stop |
 | Make its pointer slower or faster | Menu bar, then **Appearance** |
 | Turn sounds off | Menu bar, then **Sounds** |
@@ -120,9 +121,12 @@ If Fen can't hear you, turn on Dictation in System Settings › Keyboard. It nee
 - What you say, and what Fen reads to do the job, goes to the model you picked. With Ollama, it stays on your Mac.
 - Normally Fen reads a window only when a job needs it. While a job is on, it keeps reading the words in that app's front window between steps, for up to 30 seconds after each. It stops when the job ends, and at once if you hide the app or take away its access. If you go to another app, it knows only that you did. If you turn on **Send the window with each request** under **Access**, it's quicker, but your model gets the words in the window in front of you with every request. It's off until you turn it on.
 - API keys are kept in your Mac's keychain.
-- Pictures are off until you turn them on under **Access**. When Fen looks at a window, a camera view included, that picture goes to the model you chose. From version 0.9.5, Fen deletes the copies Claude Code keeps on your Mac after each request.
+- Pictures are off until you turn them on under **Access**. When Fen looks at a window, a camera view included, that picture goes to the model you chose. **Send pictures** says when: never, only when the model asks (this is how it starts), or when needed. With that last one, Fen also sends one by itself when a click changes nothing it can read, when only the picture changed, or when an app says little in words. That's at most 3, 6 or 12 for one task, as you choose, never more than one every three seconds, only of the window it's working in, and never between tasks. Password boxes are blacked out. From version 0.9.5, Fen deletes the copies Claude Code keeps on your Mac after each request.
+- When a task ends, Fen remembers whether that window has changed since, but nothing it said. It looks again only when you ask for something. If you have text selected then, your model hears how much, not what.
+- For finding problems, Fen writes to your Mac's own log what each step was and how it went, without names, text or letters. It isn't sent anywhere. To see it: `log show --last 1h --predicate 'subsystem == "local.dot"'`
 - **Notice changes in pictures**, under **Access**, is off until you turn it on. While a job is on, Fen then compares small grey copies of the window, on your Mac, and drops them at once. Your model is told that something changed, but isn't sent the copies.
 - About once a day, Fen asks GitHub for its newest version number. Nothing about you is sent, and it never installs anything by itself. Turn it off under **Access**.
+- In a terminal, Fen may open a new window or tab by itself. On an empty command line it may also run commands that only look around, such as `cd`, `ls` and `pwd`, and read files that aren't private with `cat` or `grep`. What it reads goes to your model, like the rest of the window. Before it types or presses anything else, it shows you exactly what, each time. It never types admin commands there, and never answers a password or permission question, such as Claude Code's.
 - Password fields and password managers are never read. You can hide other apps under **Access**.
 - Fen is early software that controls your computer, and models make mistakes. Read what it asks before you press Allow. The word list that decides when to ask is English; in other languages it also relies on the model's own warning.
 
@@ -150,6 +154,8 @@ build.sh     builds, signs and checks Fen.app
 | `Targets.swift` | Notices when more than one thing fits, so Fen asks |
 | `Guide.swift`, `Pointer.swift` | Move the character and draw its pointer |
 | `Displays.swift` | Places on one or more displays |
+| `Sight.swift` | When a model gets a picture, and how many |
+| `Rich.swift` | Shows Markdown and links in answers |
 | `Words.swift` | Shows answers while the model writes them |
 | `Speech.swift` | Speaks answers, and judges whether something was said to Fen |
 | `Draw.swift` | Labels, arrows and cards on your screen |

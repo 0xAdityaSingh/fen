@@ -14,10 +14,17 @@ What Fen can do next to OpenAI's Skydive, and what would count as done.
 |---|---|---|---|
 | Check before acting | Tested | Right before every click, key, letter, scroll and drag, Fen checks the window, and the item or field in it. Changed, gone, too slow or unreadable means nothing is done. | The same in 10 everyday apps. |
 | Click, right-click, double-click | Tested | By item or by place. Open menus can be read and chosen from. | Apps that draw their own menus. |
+| Ask only when it matters | Tested | One OK covers one action, never the whole task. Return asks wherever it might send, but not in a plain text document, where it only starts a new line. After a no to a script, Fen may go on by hand, and never asks about another script for that task. | In everyday editors other than TextEdit. |
+| Put words in the right place | Tested | Types right after or before words that are already there, starts new lines without pressing Return, and tells the model which line the cursor ended up on. | Pages, Notes and editors inside web pages. |
+| Work while you talk | Built | “Open Mail and write to Sam” opens Mail while you're still speaking. Only opening starts early. What you say while it works is done next, in order. One thing at a time: there's one screen. | With a real microphone. |
+| Use a terminal | Built | Opens a window or tab, and runs commands that only look around, such as `cd`, `ls`, `cat` and `grep`, by itself. Shows you every other line before typing it, once for the line and Return. Never types admin commands, or answers a password or permission question. | In Terminal itself, with Claude Code running. Only a stand-in was tried. |
+| Get unstuck | Built | Opens apps itself. A step that did nothing twice isn't done a third time, and the model is told what else to try. | In everyday apps. |
+| Know how it went | Built | Before the answer shows, Fen checks the window once more. If something changed since the last step, such as “Couldn't save”, or nothing could be seen of it, the model hears that and answers again. Knows if the window has changed since your last request, and if text is selected. | That it saves more wrong “done”s than it costs in extra turns, with real models. |
 | Scroll, drag, type, press keys | Tested | Scrolls four ways. Stopping lets go of a held button, and typing stops at the letter where the cursor left. | |
 | Ask when more than one thing fits | Built | Before archiving, deleting, sending and the like, Fen compares names in the window with what was asked, and asks which. | In 20 tries each in Mail, a browser inbox and Finder, never a guess and one needless question at most. |
 | Correct it mid-task | Built | Type a correction while it works, or say one that starts with words like “no”, “wait” or “actually”. The old go ends for good, and one new go starts from the window as it is now. | With Claude and ChatGPT in real apps: nothing of the old plan happens afterwards, and 18 of 20 new goes are right. |
 | Watch while it works | Built | Reads the words of the app's front window between steps, follows it to a new window, and notices that you went to another app. Can also notice changes that show only as a picture, if you turn that on. Tells the model with its next step. | In 10 everyday apps, 9 of 10 answers that come 1 to 10 seconds late. The picture part has never run on a real window. |
+| See when words aren't enough | Built | Off at first. Up to 3, 6 or 12 pictures for one task, sent only when a step can't be judged by words. A model that takes no pictures goes on with words. | Everything on a real window: it has only run on made-up ones. |
 | Know when you mean it | Built | With Keep listening, talk that doesn't sound meant for Fen is sent nowhere. On 40 made-up phrases, 19 of 20 requests got through, and none of 20 others. | The same with a real microphone and a TV on. |
 | Speak | Built | Off at first. Uses your Mac's voice, and stops when you talk, type or press Stop. | Whether it hears you over its own voice through real speakers. |
 | Show words as the model writes them | Built | Claude Code, ChatGPT, OpenAI, OpenRouter and Ollama. Gemini, and a Claude Code too old for it, answer in one go. An answer that goes beside an item appears there when it's complete. | The first words within half a second of the model's, with real models. |
@@ -32,7 +39,7 @@ What Fen can do next to OpenAI's Skydive, and what would count as done.
 | Real mouse left alone | Tested | Buttons, links and rows are pressed without it. Drags, double-clicks, and things that can't be pressed any other way borrow it, say so, and put it back. |
 | Answers as text | Built | A card under the listening bar, or beside Fen. Black on a dark Mac, white on a light one, with a strong edge if Increase Contrast is on. |
 | Words beside an item | Built | Beside what they're about. An arrow only if you ask. Each note has a ×, which shows when you point at it. The rest of the layer lets clicks through. |
-| Notes clear of everything | Partial | Clear of their own item, each other and the edges, and Fen steps aside. They can still cover other text. |
+| Notes clear of everything | Partial | Clear of their own item, each other and the edges, and Fen steps aside. They can still cover other text. When a job is done, Fen goes back to where you keep it. |
 
 **A second real pointer isn't possible.** macOS has one pointer, and gives apps no public way to add another that other apps respond to. Fen's is a drawing on a layer that clicks pass through. It shows what Fen does and can't click by itself.
 We haven't compared it with Skydive side by side, so this isn't a claim that they match.
@@ -70,6 +77,24 @@ It compares words. It doesn't understand them, and it's not a guarantee.
 - **The same item, as macOS tells it.** A choice holds only for the same element, with the same name, in the same window. Some lists reuse one element for another row. If that row has the same name too, nothing shows it, unless the order also changed.
 - **A moment remains.** Fen reads the window again right before acting, after any question, OK or pause. Between that and the press there are still some milliseconds.
 - **It stops rather than guesses.** If the window changed, can't be read, or an answer isn't clear, nothing is done, and the model is told. On a busy page that can take a second try.
+
+## Limits of asking for an OK
+
+- **A plain document** is known by what macOS and the app say: one text in an ordinary window of an app that says it edits text files, every control read, in English, and none that sends, deletes or pays. TextEdit fits. Notes, Mail, chats and everything in a browser don't, so Return still asks there.
+- **There's no “allow for this task”.** One yes covers one action, on purpose.
+- **A no to a script** counts as a no to the task if the script would have sent, deleted, moved or closed anything, or ran another program. That's judged by English words.
+
+## Limits of pictures
+
+- **What one costs:** about 550 of Claude's tokens for a window 800 points wide, by Claude's published formula. Other models count differently. The model also needs time to look at it.
+- **It's a moment, not proof.** A picture shows how the window looks, not that a step did it. It never replaces a check or an OK.
+- **Passwords** are covered where the app says there's a password box. An app that draws its own and says nothing would show it.
+- **ChatGPT and Claude Code** aren't watched for turning a picture down. Models with an API key and Ollama are, by what their error says.
+
+## Limits of checking before the answer
+
+- **Once for each task,** and it costs one more turn of the model. In apps that say little in words, that's nearly every time.
+- **It knows words like “failed”, “sent” and “saved”, in English.** Other late changes count only if the step had shown nothing until then, or if the window changed a lot.
 
 ## Limits of listening and speaking
 

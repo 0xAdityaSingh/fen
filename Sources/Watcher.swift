@@ -80,7 +80,7 @@ struct Pace {
                     guard let now else { continue } // not allowed, or no picture this time: words are still watched
                     glances += 1
                     if let was = picture, sameWords, Screen.differs(was, now) {
-                        tell("What the window shows as a picture changed, though its words didn’t. Look with picture if that matters.")
+                        tell(Self.drawn)
                         if !told { told = true; changed() }
                     }
                     picture = now
@@ -92,6 +92,7 @@ struct Pace {
         run?.whenOver { job.cancel() }
     }
     func stop() { if task != nil, ending == nil { ending = .stopped }; turn += 1; task?.cancel(); task = nil }
+    static let drawn = "What the window shows as a picture changed, though its words didn’t. Look with picture if that matters."
     private func tell(_ s: String) { if !news.contains(s), news.count < 4 { news.append(s) } }
     static func short(_ s: String, _ most: Int) -> String { String(s.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(most)) }
     func add(_ lines: [String]) { for l in lines where !flashes.contains(l) && flashes.count < 3 { flashes.append(l) } }

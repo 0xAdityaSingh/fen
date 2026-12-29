@@ -56,11 +56,14 @@ final class Row: NSTableCellView {}
         case "focus": window.makeFirstResponder(a == "other" ? other : a == "none" ? nil : name)
         case "block": Thread.sleep(forTimeInterval: Double(a) ?? 1)
         case "window": second = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 160), styleMask: [.titled], backing: .buffered, defer: false); second!.title = "Second window"; second!.level = .floating; second!.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]; second!.isReleasedWhenClosed = false; second!.contentView!.addSubview(NSButton(title: "Plain", target: self, action: #selector(press))); second!.center(); second!.makeKeyAndOrderFront(nil)
+        case "notes": notes.string = a.replacingOccurrences(of: "⏎", with: "\n"); window.makeFirstResponder(notes); notes.setSelectedRange(NSRange(location: notes.string.utf16.count, length: 0))
+        case "send": let b = button("Send"); extra.addArrangedSubview(b)
+        case "nosend": extra.arrangedSubviews.forEach { $0.removeFromSuperview() }
         case "close": second?.close(); second = nil; window.makeKeyAndOrderFront(nil)
         case "move": let p = a.split(separator: ",").compactMap { Double($0) }; window.setFrameOrigin(NSPoint(x: p[0], y: p[1]))
         case "many": extra.arrangedSubviews.forEach { $0.removeFromSuperview() }; for i in 0..<(Int(a) ?? 0) { let b = NSButton(title: "Item \(i)", target: self, action: #selector(press)); extra.addSubview(b); b.frame = NSRect(x: (i % 12) * 50, y: 0, width: 48, height: 16) }
         case "clear": [name, other, secret].forEach { $0.stringValue = "" }; notes.string = ""; status.stringValue = "Ready"; slider.doubleValue = 0; table.deselectAll(nil); table.scrollRowToVisible(0)
-        case "values": say("values name=\(name.stringValue)|other=\(other.stringValue)|secret=\(secret.stringValue)|notes=\(notes.string)|slider=\(Int(slider.doubleValue))|top=\(table.rows(in: table.visibleRect).location)")
+        case "values": say("values name=\(name.stringValue)|other=\(other.stringValue)|secret=\(secret.stringValue)|notes=\(notes.string.replacingOccurrences(of: "\n", with: "⏎"))|slider=\(Int(slider.doubleValue))|top=\(table.rows(in: table.visibleRect).location)")
         case "front": NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
         case "quit": exit(0)
         default: say("? \(line)") ; return

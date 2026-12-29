@@ -27,6 +27,7 @@ import SwiftUI
     @ObservationIgnored private var bubble: NSPanel?
     @ObservationIgnored private var speed = CGVector.zero
     @ObservationIgnored private var spot = CGPoint.zero     // where it's parked
+    @ObservationIgnored private var home: CGPoint?          // where the user keeps it, while it's away for work
     @ObservationIgnored private var life: Task<Void, Never>?
 
     nonisolated static let bodySize = CGSize(width: 130, height: 130), bubbleSize = CGSize(width: 400, height: 430)
@@ -78,7 +79,7 @@ import SwiftUI
     }
     /// Displays came or went.
     func recheck() {
-        spot = clamp(spot)
+        spot = clamp(spot); home = home.map(clamp)
         if helping {
             // In the middle of something: stay with it if it's still on a display, or come back to one.
             pointer = clamp(pointer); dot = clamp(dot)
@@ -121,7 +122,7 @@ import SwiftUI
     /// The user picks Fen up.
     func carry(to p: CGPoint) {
         guard !helping else { return }
-        spot = p
+        spot = p; home = nil
         if !carried { withAnimation(.spring(duration: 0.25, bounce: 0.4)) { carried = true } }
         wake()
     }
@@ -306,6 +307,7 @@ import SwiftUI
 
     private func help() {
         tapped = nil
+        if home == nil { home = spot }
         withAnimation(.spring(duration: 0.3, bounce: 0.3)) { helping = true }
         ghost(true)
         wake()
@@ -318,15 +320,15 @@ import SwiftUI
         get { UserDefaults.standard.string(forKey: "pointerSpeed").flatMap(Speed.init) ?? .normal }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "pointerSpeed") }
     }
-    /// Put the pointer away and stay right here.
-    func park() {
+    /// Put the pointer away. Fen stays right here if there's a question about this place, or goes back to where the user keeps it, off what it worked on.
+    func park(stay: Bool = false) {
         stopTyping()
         ghost(false)
         show(.away)
         awaits(false)
-        guard helping else { return }
+        guard helping || (!stay && home != nil) else { return }
         withAnimation(.easeOut(duration: 0.25)) { helping = false }
-        spot = clamp(dot)
+        if stay { spot = clamp(dot) } else { spot = clamp(home ?? spot); home = nil; dodge() }
         if target == nil { hideLayer() }
         wake()
     }
@@ -359,7 +361,8 @@ import SwiftUI
                     arrange()
                     touch()
                     #if !TESTS
-                    UserDefaults.standard.set([Double(spot.x), Double(spot.y)], forKey: "spot")
+                    let keep = home ?? spot
+                    UserDefaults.standard.set([Double(keep.x), Double(keep.y)], forKey: "spot")
                     #endif
                     return
                 }

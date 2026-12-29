@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 /// One go at a request. When the user corrects or stops it, it ends for good: whatever still arrives for it, from the model or a tool, can't act any more.
 /// Checked right before every click, key and command. What already happened can't be taken back, so it's written down for the next go.
@@ -7,7 +8,7 @@ final class Run: @unchecked Sendable {
     @TaskLocal static var now: Run?
 
     private let lock = NSLock()
-    private var on = true, over = false, did: [(what: String, effect: Effect?)] = [], unsure: [String] = [], doing: String?, after: [@Sendable () -> Void] = []
+    private var on = true, over = false, did: [(what: String, effect: Effect?)] = [], unsure: [String] = [], doing: String?, after: [@Sendable () -> Void] = [], notes: [String] = [], scripts = true, shared = 0, given = 0
     /// What could be seen of an action afterwards. Nothing to see isn't proof that nothing happened.
     enum Effect: String { case changed = "the window changed", nothing = "no visible change", later = "the window changed a little later" }
 
@@ -24,11 +25,23 @@ final class Run: @unchecked Sendable {
     func done() { lock.withLock { if let doing { did.append((doing, nil)) }; doing = nil } }
     /// What came of the last action. Only the first look decides, except that a change can still come late.
     func saw(_ e: Effect) { lock.withLock { guard let l = did.indices.last else { return }; if did[l].effect == nil || (did[l].effect == .nothing && e == .later) { did[l].effect = e } } }
+    /// What came of the last action, if there was one.
+    var lastEffect: Effect? { lock.withLock { did.last?.effect } }
     func failed() { lock.withLock { doing = nil } }
     /// Something handed to another program, which doesn't say how it went.
     func might(_ what: String) { lock.withLock { unsure.append(what) } }
     /// What it did, and what it was in the middle of or can't be sure about.
     var log: (did: [String], maybe: [String]) { lock.withLock { (did.map { $0.what + ($0.effect.map { " (\($0.rawValue))" } ?? "") }, unsure + (doing.map { [$0] } ?? [])) } }
+
+    /// What happened to each step, how long it took and what was in the way, for finding out why something went wrong. Kinds of things only: never names, text or letters.
+    func note(_ s: String) { let line = Self.quiet(s); lock.withLock { notes.append(line) }; Self.logger.notice("\(line, privacy: .public)") }
+    var trace: [String] { lock.withLock { notes } }
+    private static let logger = Logger(subsystem: "local.dot", category: "steps")
+    static func quiet(_ s: String) -> String { s.replacing(#/“[^”]*”/#.dotMatchesNewlines(), with: "“…”") }
+    /// Pictures the model got: sent by Fen itself, and asked for.
+    var pictures: (sent: Int, asked: Int) { get { lock.withLock { (shared, given) } } set { lock.withLock { (shared, given) = newValue } } }
+    /// Once the user has said no to a script, this go gets no other: asking again and again is a way around a no.
+    var mayScript: Bool { get { lock.withLock { scripts } } set { lock.withLock { scripts = newValue } } }
 
     static var live: Bool { !Task.isCancelled && now?.isOn != false }
     static func check() throws { if !live { throw CancellationError() } }
@@ -39,10 +52,12 @@ struct Course {
     let first: String
     var changes: [String] = []
     var past: [Run] = []
+    /// What Fen did while they were still speaking.
+    var early: String?
 
     /// For the model. A new go starts from the window as it is now, not from what the last one saw.
     var message: String {
-        guard !changes.isEmpty else { return first }
+        guard !changes.isEmpty else { return first + (early.map { "\n\n(Added by the app: while they were still saying this, the app already did the first part. \($0). Don't do that again, carry on from there.)" } ?? "") }
         let logs = past.map(\.log), did = logs.flatMap(\.did), maybe = logs.flatMap(\.maybe), tag = "done-" + String(UInt32.random(in: 0x1000_0000...UInt32.max), radix: 16)
         return """
         The user changed what they want while you were working, so you were stopped.

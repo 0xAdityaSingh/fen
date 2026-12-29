@@ -364,6 +364,7 @@ enum API {
         if provider.needsKey, key == nil { throw Claude.Failure(message: "Connect \(provider.name) again in my menu") }
         // Kept only once a step is complete, so an interrupted one never leaves a tool call without its answer.
         var items = memory.items + [user(await hands.message(text))]
+        hands.sees = !Self.blind.contains(provider.rawValue + model)
         for _ in 0..<40 {
             try Task.checkCancellation()
             // Discard stale screen data once. Later turns would strip it again on every step.
@@ -376,6 +377,12 @@ enum API {
                 json = if let words, provider != .gemini {
                     try await API.stream(url, body(items), key: key, name: provider.name, responses ? .responses : .chat) { switch $0 { case .words(let w): words.add(w); case .tool: words.drop() } }
                 } else { try await API.post(url, body(items), key: key, name: provider.name) }
+            } catch let e as Claude.Failure where hands.sees && Self.pictures(in: items) && ["image", "vision", "multimodal", "modalit"].contains(where: e.message.lowercased().contains) {
+                // Not every model can see. Nothing was answered, so ask again with words only, and don't send this one another.
+                Self.blind.insert(provider.rawValue + model); hands.sees = false
+                Run.now?.note("picture: this model takes none, going on with words")
+                items = Self.wordsOnly(items)
+                continue
             } catch let e as Claude.Failure where effort != nil && ["reasoning", "effort", "thinking"].contains(where: e.message.lowercased().contains) {
                 throw Claude.Failure(message: "This model can’t use that effort level. Set Effort to Automatic in my menu, under Model")
             }
@@ -393,10 +400,17 @@ enum API {
                 items.append(responses ? ["type": "function_call_output", "call_id": call.id, "output": out.text] : ["role": "tool", "tool_call_id": call.id, "content": out.text])
                 pictures += out.pictures
             }
-            if !pictures.isEmpty { items.append(user("The picture you asked for:", pictures)) }
+            if !pictures.isEmpty { items.append(user("The picture from that step:", pictures)) }
             memory.items = items
         }
         throw Claude.Failure(message: "That took too many steps, so I stopped")
+    }
+
+    /// Models that turned a picture down, until Fen is opened again.
+    private static var blind: Set<String> = []
+    private static func pictures(in items: [[String: Any]]) -> Bool { items.contains { $0["role"] as? String == "user" && $0["content"] is [[String: Any]] } }
+    static func wordsOnly(_ items: [[String: Any]]) -> [[String: Any]] {
+        items.map { i in guard i["role"] as? String == "user", i["content"] is [[String: Any]] else { return i }; var i = i; i["content"] = "(There was a picture here, but you can't see pictures. Carry on with the words.)"; return i }
     }
 
     // MARK: Formats
@@ -471,11 +485,9 @@ enum API {
         if let c = args["content"] as? String { input["content"] = c }
         if let o = args["old"] as? String, let n = args["new"] as? String { input["old_string"] = o; input["new_string"] = n }
         let title = Claude.title(kind, input)
-        switch Guard.verdict(kind, input) {
-        case .never: return ("Not allowed: admin commands, passwords and keys are off limits.", [])
-        case .ask: guard await approve(title, Claude.detail(input)) else { return ("The user said no. Stop, and don't try another way.", []) }
-        case .allow: break
-        }
+        let (yes, why) = await Guard.consent(kind, input, approve)
+        guard yes else { return (why, []) }
+        if kind == "Bash" { hands.opened(command) }
         guard Run.live else { return ("Stopped.", []) }
         onStep(title)
         if kind != "Read" { Run.now?.starts("“\(Hands.clean(title).prefix(80))”") }

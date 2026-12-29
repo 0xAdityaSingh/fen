@@ -11,6 +11,8 @@ struct MenuPanel: View {
     @State private var open = false     // Fen holds still while the panel is closed
     @State private var canUse = AXIsProcessTrusted()
     @State private var canPicture = CGPreflightScreenCaptureAccess()
+    @AppStorage("sight") private var sight = Sight.asked.rawValue
+    @AppStorage("sightBudget") private var sightBudget = 6
     @AppStorage("watchesPictures") private var watchesPictures = false
     @AppStorage("onlyByName") private var onlyByName = false
     @AppStorage("speaks") private var speaks = false
@@ -268,7 +270,25 @@ struct MenuPanel: View {
             Line(inset: 12)
             permission("Look at pictures", "For images, charts and designs", canPicture) { CGRequestScreenCaptureAccess() }
         }
-        Card { Switch("Notice changes in pictures", icon: "photo", isOn: $watchesPictures).disabled(!canPicture) }
+        Card {
+            HStack {
+                Text("Send pictures").font(.system(size: 13)); Spacer(minLength: 8)
+                Picker("Send pictures", selection: $sight) { ForEach(Sight.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) } }.labelsHidden().fixedSize()
+            }
+            .padding(.horizontal, 12).frame(height: 42)
+            if sight == Sight.auto.rawValue {
+                Line()
+                HStack {
+                    Text("At most, for one task").font(.system(size: 13)); Spacer(minLength: 8)
+                    Picker("Most pictures for one task", selection: $sightBudget) { ForEach(Sight.budgets, id: \.self) { Text("\($0)").tag($0) } }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
+                .padding(.horizontal, 12).frame(height: 42)
+            }
+        }
+        .disabled(!canPicture)
+        Note(sight == Sight.auto.rawValue ? "Your model gets a picture of the window Fen works in when a click changes nothing it can read, when only the picture changed, or when an app says little in words. Never between tasks, and never video. Each one takes a moment, and uses some of your plan or credit."
+             : sight == Sight.never.rawValue ? "Your model never gets a picture, even if it asks." : "Your model gets a picture of the window only when it asks for one during a task.")
+        Card { Switch("Notice changes in pictures", icon: "photo", isOn: sight == Sight.auto.rawValue ? .constant(true) : $watchesPictures).disabled(!canPicture || sight == Sight.auto.rawValue) }
         Note("While a job is on, Fen compares small grey copies of the window it works in, on this Mac, to notice what shows no words. They’re never kept or sent. It tells your model only that something changed.")
         Card {
             Switch("Only when I say “\(me.look.displayName)”", icon: "person.wave.2", isOn: $onlyByName)
