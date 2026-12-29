@@ -243,20 +243,28 @@ import SwiftUI
         if showing == .away { pointer = dot; show(.here) } // it comes from Fen
         var waited = false
         let start = pointer, far = hypot(end.x - start.x, end.y - start.y)
-        let steps = far < 4 || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : Self.speed.steps(far)
-        for i in 1...steps {
+        // Slow enough to follow with your eyes, on a slight curve, like a hand.
+        let time = far < 4 || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : Self.speed.time(far), bend = min(40, far * 0.08)
+        var gone = 0.0, last = Date.now
+        while true {
             let busy = Date.now
             while inUse() {
                 if showing != .paused { show(.paused); waited = true; paused(true) }
                 guard Date.now.timeIntervalSince(busy) < patience else { throw Screen.Problem(message: "The user is using the mouse. Stop, and say you'll carry on when they're done.") }
                 try await Task.sleep(for: .milliseconds(50))
+                last = .now
             }
             if showing == .paused { show(.here); paused(false) }
             try Run.check()
-            let k = Double(i) / Double(steps), e = 1 - (1 - k) * (1 - k)
-            pointer = CGPoint(x: start.x + (end.x - start.x) * e, y: start.y + (end.y - start.y) * e)
+            gone += Date.now.timeIntervalSince(last); last = .now
+            let k = time > 0 ? min(1, gone / time) : 1, e = k * k * (3 - 2 * k), arc = sin(.pi * e) * bend
+            pointer = CGPoint(x: start.x + (end.x - start.x) * e + (far > 0 ? (end.y - start.y) / far * arc : 0), y: start.y + (end.y - start.y) * e - (far > 0 ? (end.x - start.x) / far * arc : 0))
+            if k >= 1 { break }
             try await Task.sleep(for: .milliseconds(8))
         }
+        pointer = end
+        // A moment on the spot, so it's clear what's about to be pressed.
+        if time > 0 { try await Task.sleep(for: .seconds(Self.speed == .fast ? 0.02 : 0.1)); try Run.check() }
         return waited
     }
     private func show(_ s: Showing) { if s != showing { withAnimation(.easeOut(duration: 0.12)) { showing = s } } }
@@ -278,6 +286,20 @@ import SwiftUI
         let now = user.at()
         if let left, hypot(now.x - left.x, now.y - left.y) < 4 { return false }
         return user.rested() < 0.5
+    }
+    private(set) var pressing: String?      // a shortcut, shown by the pointer while it's pressed
+    @ObservationIgnored private var fading: Task<Void, Never>?
+    /// Keys can't be seen, so they're written beside the pointer for a moment.
+    func presses(_ keys: String) {
+        if !helping { help() }
+        if showing == .away { pointer = dot; show(.here) }
+        cover(pointer)
+        withAnimation(.easeOut(duration: 0.12)) { pressing = Self.signs(keys) }
+        fading?.cancel()
+        fading = Task { try? await Task.sleep(for: .seconds(1)); if !Task.isCancelled { withAnimation(.easeOut(duration: 0.2)) { pressing = nil } } }
+    }
+    static func signs(_ keys: String) -> String {
+        keys.split(separator: "+").map { k in ["cmd": "⌘", "shift": "⇧", "opt": "⌥", "ctrl": "⌃", "return": "Return", "enter": "Return", "up": "↑", "down": "↓", "left": "←", "right": "→", "esc": "Esc", "escape": "Esc", "delete": "⌫", "tab": "Tab", "space": "Space"][String(k)] ?? String(k).uppercased() }.joined(separator: " ")
     }
     func awaits(_ on: Bool) { if on != awaiting { withAnimation(.easeOut(duration: 0.15)) { awaiting = on } } }
     /// Something was really pressed. Only then does it show.
@@ -314,7 +336,8 @@ import SwiftUI
     }
     /// How fast the pointer goes. It changes nothing about what's done, only how easy it is to follow.
     enum Speed: String, CaseIterable { case slow, normal, fast
-        func steps(_ far: CGFloat) -> Int { switch self { case .slow: min(70, 30 + Int(far / 30)); case .normal: min(8, 3 + Int(far / 250)); case .fast: 1 } }
+        /// Seconds from here to there.
+        func time(_ far: CGFloat) -> Double { let normal = 0.3 + min(0.35, far / 4000); return switch self { case .slow: normal * 2; case .normal: normal; case .fast: 0.12 } }
     }
     static var speed: Speed {
         get { UserDefaults.standard.string(forKey: "pointerSpeed").flatMap(Speed.init) ?? .normal }
@@ -323,6 +346,7 @@ import SwiftUI
     /// Put the pointer away. Fen stays right here if there's a question about this place, or goes back to where the user keeps it, off what it worked on.
     func park(stay: Bool = false) {
         stopTyping()
+        fading?.cancel(); pressing = nil
         ghost(false)
         show(.away)
         awaits(false)
@@ -436,7 +460,7 @@ struct GuideLayer: View {
             }
             if g.helping {
                 if let p = g.tapped { Ripple(tint: tint).id(g.taps).position(at(p)) }
-                if g.caret == nil { PointerMark(at: at(g.pointer), showing: g.showing, tint: tint, area: g.screen.size, taps: g.taps, awaiting: g.awaiting) }
+                if g.caret == nil { PointerMark(at: at(g.pointer), showing: g.showing, tint: tint, area: g.screen.size, taps: g.taps, awaiting: g.awaiting, pressing: g.pressing) }
                 if let c = g.caret {
                     Capsule().fill(tint).frame(width: 3, height: c.height + 4).shadow(color: tint.opacity(0.7), radius: 5)
                         .position(at(CGPoint(x: c.midX + 1, y: c.midY))).transition(.opacity)

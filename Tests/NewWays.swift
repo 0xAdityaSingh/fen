@@ -66,7 +66,7 @@ private let test = { @MainActor (n: String, b: () async throws -> Void) async in
         expect(all[0].usable.contains(g.pointer) && all[0].usable.contains(g.dot) && g.origin == .zero && g.showing == .here, "\(g.pointer), \(g.dot), \(g.origin)"); g.park()
         g.recheck(); expect(all[0].usable.contains(g.dot), "\(g.dot)"); Display.all = { [] }; g.recheck()
     }
-    await test("the pointer's speed changes how it moves, not where it ends") { for s in Guide.Speed.allCases { expect((1...70).contains(s.steps(0)) && (1...70).contains(s.steps(9000)), "\(s)") }; expect(Guide.Speed.fast.steps(900) == 1 && Guide.Speed.slow.steps(900) > 5 * Guide.Speed.normal.steps(900), "speeds") }
+    await test("the pointer's speed changes how it moves, not where it ends") { for s in Guide.Speed.allCases { expect((0.05...1.5).contains(s.time(0)) && (0.05...1.5).contains(s.time(9000)), "\(s)") }; expect(Guide.Speed.normal.time(900) >= 0.3 && Guide.Speed.fast.time(900) < 0.2 && Guide.Speed.slow.time(900) > 1.5 * Guide.Speed.normal.time(900), "speeds") }
 
     print("Notes")
     Display.all = { [all[0]] }

@@ -96,6 +96,7 @@ private let list = "Clothes\nRain hat\nSocks\nSoap\nToothbrush"
         guard AXIsProcessTrusted() else { return print("        (opening through the tool wasn't tried: no Accessibility here)") }
         let a = await page(); var opened: [String] = []; a.hands.find = { Hands.app(named: $0) }; a.hands.launch = { opened.append($0.lastPathComponent); return .current }
         func open(_ n: String) async -> String { ((await a.hands.call("open_app", ["name": n, "wait": 1]))["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined() ?? "" }
+        a.stage.broken = true; Task { try? await Task.sleep(for: .milliseconds(700)); a.stage.broken = false }; a.hands.pace = Pace(); let late = await open("TextEdit"); expect(late.contains("button \"Go\""), "a window that takes a moment: \(late)"); opened = []
         let ok = await open("TextEdit"); expect(opened == ["TextEdit.app"] && ok.contains("button \"Go\""), "\(opened), \(ok)"); let no = await open("1Password"), none = await open("Nonesuch"); expect(opened.count == 1 && no.contains("off limits") && none.contains("no app called"), "\(no), \(none)")
     }
     await test("after opening a page, the next look goes to the browser, once. Everything else stays where it was") {
@@ -128,6 +129,11 @@ private let list = "Clothes\nRain hat\nSocks\nSoap\nToothbrush"
         _ = try await g.move(to: CGPoint(x: 400, y: 300)) { _ in }; g.park(stay: true); g.park(); await settle(g, home); expect(hypot(g.dot.x - home.x, g.dot.y - home.y) < 2, "ended on a question, still at \(g.dot)")
         g.carry(to: CGPoint(x: 200, y: 200)); g.drop(); await settle(g, CGPoint(x: 200, y: 200)); g.park(); try await Task.sleep(for: .milliseconds(200)); expect(g.dot.x < 210, "didn't stay where it was put: \(g.dot)")
     }
+    await test("the pointer takes long enough to follow, comes from Fen, and lands exactly") {
+        let g = Guide(); g.user = Hand(at: { .zero }, down: { false }, rested: { 60 }); g.carry(to: home); g.drop(); await settle(g, home); let began = Date.now; var seen: [CGPoint] = []; let look = Task { while !Task.isCancelled { if g.showing == .here { seen.append(g.pointer) }; try? await Task.sleep(for: .milliseconds(10)) } }
+        _ = try await g.move(to: CGPoint(x: 300, y: 200)) { _ in }; look.cancel(); let took = Date.now.timeIntervalSince(began); expect((0.4...1.2).contains(took) && Set(seen.map { Int($0.x) }).count > 12, "\(took) s, \(seen.count) places"); expect(g.pointer == CGPoint(x: 300, y: 200) && seen.allSatisfy { screen[0].area.contains($0) }, "\(g.pointer)"); g.park()
+    }
+    await test("keys are shown beside it, then go") { expect(Guide.signs("cmd+shift+t") == "⌘ ⇧ T" && Guide.signs("return") == "Return", Guide.signs("cmd+shift+t")); let a = await document(); a.stage.document = false; _ = await go(a, "press", ["keys": "cmd+t"]); expect(a.guide.pressing == "⌘ T" && a.guide.showing == .here, "\(a.guide.pressing ?? "nothing")"); try await Task.sleep(for: .milliseconds(1400)); expect(a.guide.pressing == nil, "still there"); a.guide.park() }
     print("Listening")
     await test("an ordinary Talk session ends without a request, whatever the microphone hears. A request keeps it") {
         let me = Assistant(); me.pose(.listening, listening: true); me.listen(for: 0.3); for _ in 0..<8 { me.voice.onSpeechStart(); try await Task.sleep(for: .milliseconds(100)) }; expect(!me.listening && me.phase == .rest, "still \(me.phase)")
@@ -185,6 +191,75 @@ private let list = "Clothes\nRain hat\nSocks\nSoap\nToothbrush"
         for r in rows { print("        \(r.0): \(r.1) steps, \(r.2) pictures (about \(r.2 * Sight.tokens(800, 500)) tokens), \(r.3) presses repeated blindly") }; expect(rows[2].1 < rows[0].1 && rows[2].1 < rows[1].1 && rows[2].3 == 0, "\(rows)")
     }
     expect(Sight.tokens(200, 200) == 64 && Sight.tokens(1000, 1000) == 1296 && Sight.tokens(1092, 1092) == 1521, "as Claude's own table has it")
+}
+
+@MainActor private func shell2() async -> Pretend { let a = await document(text: "sam@mac ~ % "); a.hands.terminal = { _ in true }; a.stage.document = false; a.stage.typed = { _, _ in a.done.append("typed") }; a.stage.key = { a.done.append($0) }; return a }
+/// The rule is about what a step does, not about which key it is.
+@MainActor func everyday() async {
+    print("Just doing it, in any app")
+    func box(_ role: String, _ label: String, _ value: String, _ more: [String] = [], bar: Bool = false, browser: Bool = false) async -> Pretend {
+        let a = await document(more, label: label, text: value); a.stage.document = false; a.stage.browser = browser; a.stage.bar = bar; a.stage.key = { a.done.append($0) }; let l = a.stage.lines; a.stage.lines = { l().map { $0.replacing("[2] text area", with: "[2] \(role)") } }; try? await a.screen.use(a.stage); await a.hands.shown(); return a
+    }
+    func asks(_ a: Pretend, _ keys: String = "return") async -> Bool { a.approves = false; _ = await go(a, "press", ["keys": keys]); if a.confirmed.isEmpty { expect(a.done == [keys], "neither asked nor pressed: \(a.done)") }; return !a.confirmed.isEmpty }
+    let busy = ["[3] button \"Send\"", "[4] text field \"Message Sam\" = \"\"", "[5] button \"Delete\""]
+    await test("a web address or a search in a browser's own bar, whatever the page below shows") { for v in ["youtube.com", "https://www.youtube.com/watch?v=x", "cats playing piano", "what's the weather?", "localhost"] { for role in ["text area", "text field"] { let a = await box(role, "", v, busy, bar: true, browser: true), q = await asks(a); expect(!q, "\(role): \(v)") } }; let n = await box("text area", "", "youtube.com", busy, bar: true, browser: true), q = await asks(n, "cmd+return"); expect(!q, "in a new tab") }
+    await test("an address in a new-tab page's box, too") { let a = await box("text area", "", "youtube.com", browser: true), q = await asks(a); expect(!q, "asked") }
+    await test("but not code, a very long address, an address in a chat, or a bar that isn't a browser's") {
+        for (v, label, bar, web) in [("javascript:alert(1)", "", true, true), ("data:text/html,x", "", true, true), ("file:///etc/passwd", "", true, true), ("x.org/" + String(repeating: "a", count: 400), "", true, true), ("youtube.com", "Message", false, true), ("youtube.com", "", false, false), ("hello there", "", false, true)] { let a = await box("text area", label, v, bar: bar, browser: web), q = await asks(a); expect(q, "\(v.prefix(30)), \(label)") }
+    }
+    await test("new lines: in an email with a subject, and in a named box where nothing sends") { let m = await box("text area", "Message Body", "Dear Sam", ["[3] text field \"Subject\" = \"Lunch\"", "[4] button \"Send\""]), a = await asks(m); expect(!a, "email"); let n = await box("text area", "Description", "x", ["[3] button \"Save\""]), b = await asks(n); expect(!b, "description") }
+    await test("in a chat, a comment, or beside a Send button, it asks") { for (label, more) in [("Message Sam", []), ("iMessage", []), ("Type something", []), ("Aa", []), ("Write a reply", []), ("Add a comment…", []), ("Notes", ["[3] button \"Send\""]), ("Status", ["[3] button \"Post\""]), ("", [])] as [(String, [String])] { let a = await box("text area", label, "hi", more), q = await asks(a); expect(q, label) } }
+    await test("on a button or link, only what that one does counts") {
+        for (role, label, want) in [("button", "Next", false), ("link", "Videos", false), ("button", "Search", false), ("button", "Send", true), ("button", "Delete", true), ("button", "Buy now", true), ("button", "", true)] { let a = await box(role, label, "", busy), q = await asks(a); expect(q == want, "\(role) \(label)") }
+        let p = await box("button", "Continue", "", ["text: Order total $20"]), q = await asks(p); expect(q, "Continue while paying")
+    }
+    await test("free now, not at the last moment: it isn't pressed") { let a = await box("text area", "", "youtube.com", bar: true, browser: true); a.approves = false; let l = a.stage.lines; var n = 0; a.stage.lines = { n += 1; if n > 1 { a.stage.text = ("javascript:x", 1) }; return l() }; _ = await go(a, "press", ["keys": "return"]); expect(a.done.isEmpty, "\(a.done)") }
+    await test("commands that only look") {
+        for c in ["git status", "git log --oneline -5", "git -C ~/Desktop/site diff", "git branch -a", "git remote -v", "diff ~/Desktop/a ~/Desktop/b", "tree ~/Desktop", "node --version", "ifconfig en0"] { expect(Guard.verdict("Bash", ["command": c]) == .allow, c) }
+        for c in ["git push", "git commit -m x", "git checkout x", "git branch -D x", "git remote add a b", "git stash", "git tag v1", "git -c core.pager=sh log", "git diff --output=x", "git show HEAD:.env", "git -C ~/.ssh log", "diff ~/.ssh/a ~/Desktop/b", "ifconfig en0 down", "npm install", "python3 x.py", "node x.js", "brew install x"] { expect(Guard.verdict("Bash", ["command": c]) != .allow, c) }
+    }
+    await test("the model is told the order: the screen, then Terminal, then a direct command") { let b = Claude.brief("Fen"), at = ["First the screen", "Second, if the screen can't do it, a command in Terminal", "Last, only if Terminal can't do it either, the same command directly", "a way around a no from the user"].map { b.range(of: $0)?.lowerBound }; expect(!at.contains(nil) && at.compactMap { $0 } == at.compactMap { $0 }.sorted(), "\(at.map { $0 != nil })") }
+    await test("commands aren't a way around the pages only the user may change") { for c in ["tccutil reset Accessibility", "sqlite3 ~/Library/x/TCC.db .dump", "spctl --add /x", "csrutil disable", "fdesetup disable", "dscl . -create /Users/x"] { expect(Guard.verdict("Bash", ["command": c]) == .never, c); let a = await shell2(); _ = await go(a, "type", ["text": c, "enter": true]); expect(a.confirmed.isEmpty && a.done.isEmpty, "typed: \(c)") } }
+    await test("when it does ask, the log says why, and nothing private") { let a = await box("text area", "Message Sam", "SECRET"); _ = await asks(a); let t = a.hands.job!.trace.joined(separator: "\n"); expect(t.contains("asking: keyboard on AXTextArea") && !t.contains("Sam") && !t.contains("SECRET"), t) }
+}
+
+/// Looking around is free there. Power isn't.
+@MainActor func systemSettings() async {
+    print("In System Settings")
+    let wifi = ["App: System Settings", "Window: Wi\u{2011}Fi", "[1] row \"General\"", "[2] row \"Privacy & Security\"", "[3] row \"Wi\u{2011}Fi\" (selected)", "[4] search field \"Search\" = \"\"", "[5] switch \"Wi\u{2011}Fi\" (on)", "[6] button \"Advanced…\"", "[7] button \"Forget This Network…\"", "[8] text field \"DNS\" = \"\"", "[9] button \"Copy Password\"", "[10] button \"Back\"", "[11] button \"\""]
+    func open(_ lines: [String]) async -> Pretend { let a = Pretend(); a.lines = lines; a.stage.press = { n in a.done.append("click \(n)") }; a.stage.key = { a.done.append($0) }; a.stage.typed = { n, _ in a.done.append("type \(n)") }; a.hands.settings = { _ in true }; a.hands.english = true; await a.start("Show my saved networks"); await a.hands.shown(); return a }
+    func page(_ title: String, _ more: [String] = []) -> [String] { ["App: System Settings", "Window: \(title)"] + wifi.dropFirst(2) + more }
+    await test("other pages, Advanced…, searching and going back need no OK") { for args in [["item": 1], ["item": 2], ["item": 6], ["item": 10]] as [[String: Any]] { let a = await open(wifi); _ = await go(a, "click", args); expect(a.confirmed.isEmpty && a.done.count == 1, "\(args): \(a.confirmed), \(a.done)") }; let a = await open(wifi); _ = await go(a, "type", ["item": 4, "text": "vpn"]); _ = await go(a, "press", ["keys": "escape"]); expect(a.confirmed.isEmpty && a.done == ["type 4", "type 4", "type 4", "escape"], "\(a.confirmed), \(a.done)") }
+    await test("a change takes one OK, each time, and a no changes nothing") {
+        for (t, args) in [("click", ["item": 5]), ("click", ["item": 7]), ("click", ["item": 11]), ("type", ["item": 8, "text": "1.1.1.1"]), ("press", ["keys": "return"]), ("press", ["keys": "space"]), ("press", ["keys": "down"])] as [(String, [String: Any])] { let a = await open(wifi); a.approves = false; _ = await go(a, t, args); expect(a.confirmed.count == 1 && a.done.isEmpty, "\(t) \(args): \(a.confirmed), \(a.done)") }
+        let a = await open(wifi); _ = await go(a, "click", ["item": 5]); expect(a.confirmed == ["Change “Wi\u{2011}Fi” in \(NSRunningApplication.current.localizedName ?? "this app")?"] && a.done == ["click 5"], "\(a.confirmed), \(a.done)")
+    }
+    await test("where power is given out, nothing is changed and nothing is asked. Leaving is fine") {
+        for p in ["Privacy & Security", "Accessibility", "Full Disk Access", "Users & Groups", "Login Items & Extensions", "Touch ID & Password", "Wallet & Apple\u{A0}Pay", "Sharing", "Apple Account"] { for (t, args) in [("click", ["item": 5]), ("click", ["item": 6]), ("press", ["keys": "space"]), ("type", ["item": 8, "text": "x"])] as [(String, [String: Any])] { let a = await open(page(p)), s = await go(a, t, args); expect(a.confirmed.isEmpty && a.done.isEmpty && s.contains("Only the user"), "\(p), \(t): \(a.done), \(s)") }; let b = await open(page(p)); _ = await go(b, "click", ["item": 1]); expect(b.done == ["click 1"], "couldn't leave \(p)") }
+        let a = await open(page("Bluetooth", ["text: Allow the applications below to use Bluetooth."])); _ = await go(a, "click", ["item": 5]); expect(a.confirmed.isEmpty && a.done.isEmpty, "a list of apps under a harmless name")
+    }
+    await test("a page without a name goes by the marked row, and without that by nothing") { let a = await open(page("").map { $0.replacing("Privacy & Security\"", with: "Privacy & Security\" (selected)").replacing("Fi\" (selected)", with: "Fi\"") }); _ = await go(a, "click", ["item": 5]); expect(a.confirmed.isEmpty && a.done.isEmpty, "marked"); let b = await open(page("").map { $0.replacing(" (selected)", with: "") }); _ = await go(b, "click", ["item": 5]); expect(b.done.isEmpty && b.confirmed.isEmpty, "nameless") }
+    await test("another language: only looking and going from page to page") { let a = await open(page("WLAN")); a.hands.english = false; _ = await go(a, "click", ["item": 5]); _ = await go(a, "click", ["item": 6]); expect(a.done.isEmpty && a.confirmed.isEmpty, "\(a.done)"); _ = await go(a, "click", ["item": 1]); expect(a.done == ["click 1"], "\(a.done)") }
+    await test("the page changes while the OK is open: nothing") { for (what, change) in [("page", { (a: Pretend) in a.lines = page("Privacy & Security") }), ("window", { a in a.stage.window = 2 }), ("unreadable", { a in a.stage.broken = true })] { let a = await open(wifi); a.whileApproving = { change(a) }; _ = await go(a, "click", ["item": 5]); expect(a.confirmed.count == 1 && a.done.isEmpty, "\(what): \(a.done)") } }
+    await test("never a password, a drag or a right-click") { let a = await open(wifi); for (t, args) in [("click", ["item": 9]), ("click", ["item": 5, "how": "right-click"]), ("drag", ["x": 1, "y": 1, "to_x": 5, "to_y": 5, "what": "x"])] as [(String, [String: Any])] { _ = await go(a, t, args) }; expect(a.done.isEmpty && a.confirmed.isEmpty, "\(a.done), \(a.confirmed)") }
+}
+
+/// When another app takes the keys.
+@MainActor func shortcuts() async {
+    print("Keys that don't get through")
+    final class Board { var held: NSEvent.ModifierFlags = [], space = false }
+    @MainActor func keys(_ mine: NSEvent.ModifierFlags = .control) -> (Unheard, Board, () -> Int) { let b = Board(); var told = 0; let u = Unheard(mine: { mine }) { told += 1 }; u.held = { b.held }; u.space = { b.space }; return (u, b, { told }) }
+    @MainActor func press(_ u: Unheard, _ b: Board, _ f: NSEvent.ModifierFlags = .control, space: Bool = true, heard: Bool = false) async { b.held = f; u.changed(); try? await Task.sleep(for: .milliseconds(60)); b.space = space; if heard { u.hears() }; try? await Task.sleep(for: .milliseconds(80)); b.space = false; b.held = []; u.changed(); try? await Task.sleep(for: .milliseconds(480)) }
+    await test("told after the second time, and only once") { let (u, b, told) = keys(); await press(u, b); expect(told() == 0, "after one"); await press(u, b); expect(told() == 1, "\(told())"); await press(u, b); expect(told() == 1, "again") }
+    await test("not when Fen hears it, for other keys, or without the space bar") {
+        let (u, b, told) = keys(); await press(u, b); await press(u, b, heard: true); await press(u, b); expect(told() == 0, "heard in between"); let (v, c, t) = keys(); for f in [NSEvent.ModifierFlags.option, [.control, .option], [.control, .shift], []] { await press(v, c, f); await press(v, c, f) }; for _ in 0..<3 { await press(v, c, space: false) }; expect(t() == 0, "\(t())")
+    }
+    func wait(_ me: Assistant) async { for _ in 0..<200 where me.phase != .question { try? await Task.sleep(for: .milliseconds(5)) } }
+    await test("yes changes the keys. No keeps them, and it doesn't ask about them again") {
+        let me = Assistant(); me.keys = .control; let t = Task { await me.unheard() }; await wait(me); expect(me.asked?.text.contains("⌃ Space") == true && me.asked?.choices == ["Use ⌃⌥ Space", "Keep ⌃ Space"], "\(String(describing: me.asked?.choices))"); me.asked?.answer("Use ⌃⌥ Space"); await t.value; expect(me.keys == .both && me.phase == .reply, "\(me.keys)")
+        let you = Assistant(); you.keys = .control; let k = Task { await you.unheard() }; await wait(you); you.asked?.answer("Keep ⌃ Space"); await k.value; expect(you.keys == .control, "\(you.keys)"); you.pose(.rest); await you.unheard(); expect(you.phase == .rest && you.asked == nil, "asked again")
+    }
+    await test("never in the middle of something") { let me = Assistant(); me.keys = .control; me.pose(.listening, listening: true); await me.unheard(); expect(me.asked == nil && me.phase == .listening, "\(me.phase)") }
 }
 
 /// Where words are commands.
@@ -274,7 +349,7 @@ private let list = "Clothes\nRain hat\nSocks\nSoap\nToothbrush"
     print("Knowing what's going on")
     func shop() async -> Pretend { let a = Pretend(); a.lines = ["App: Shop", "Window: Settings", "[1] button \"Save\"", "[2] button \"Next\"", "text: Plan: Basic"]; a.stage.press = { n in a.done.append("click \(n)") }; await a.start("Save it"); await a.hands.shown(); return a }
     func click(_ a: Pretend, _ n: Int) async { _ = await go(a, "click", ["item": n]) }
-    func check(_ a: Pretend) async -> String? { a.hands.see(.current); return await Run.$now.withValue(a.hands.job!) { await a.hands.afterthought() } }
+    func check(_ a: Pretend) async -> String? { a.hands.working(in: .current); return await Run.$now.withValue(a.hands.job!) { await a.hands.afterthought() } }
     await test("a late “couldn’t save” is told before the answer") {
         let a = await shop(); a.stage.press = { _ in a.lines.append("text: Saving…") }; await click(a, 1); a.lines[5] = "text: Couldn’t save. You’re offline"; let s = await check(a); expect(s?.contains("Couldn’t save") == true && s!.contains("not said by the user"), s ?? "nothing"); let again = await check(a); expect(again == nil, "told twice")
     }
@@ -294,11 +369,11 @@ private let list = "Clothes\nRain hat\nSocks\nSoap\nToothbrush"
     func idle(_ me: Assistant) async { for _ in 0..<600 where me.busy { try? await Task.sleep(for: .milliseconds(5)) } }
     await test("the whole way: it was about to say saved, hears otherwise, and says that. Once, and the first answer is never shown") {
         let m = Mail(["Mia"]); m.app.stage.press = { _ in m.app.lines.append("text: Saving…") }
-        let (me, heard) = try await desk(m) { me, _, h, n in _ = h.pretend(); if n == 2 { return "It couldn’t be saved." }; h.see(.current); await me.look(); await h.shown(); _ = try await h.go("click", ["item": 1], in: .current); m.app.lines[m.app.lines.count - 1] = "text: Couldn’t save"; return "Saved." }
+        let (me, heard) = try await desk(m) { me, _, h, n in _ = h.pretend(); if n == 2 { return "It couldn’t be saved." }; h.working(in: .current); await me.look(); await h.shown(); _ = try await h.go("click", ["item": 1], in: .current); m.app.lines[m.app.lines.count - 1] = "text: Couldn’t save"; return "Saved." }
         me.typed("Save it"); await idle(me); expect(me.caption == "It couldn’t be saved." && heard().count == 2 && heard()[1].contains("Couldn’t save"), "\(me.caption), \(heard())")
     }
     await test("if that check gets no reply, the first answer stands") {
-        let m = Mail(["Mia"]); m.app.stage.press = { _ in }; let (me, heard) = try await desk(m) { me, _, h, n in _ = h.pretend(); if n == 2 { throw Claude.Failure(message: "No connection") }; h.see(.current); await me.look(); await h.shown(); _ = try await h.go("click", ["item": 1], in: .current); return "I clicked it." }
+        let m = Mail(["Mia"]); m.app.stage.press = { _ in }; let (me, heard) = try await desk(m) { me, _, h, n in _ = h.pretend(); if n == 2 { throw Claude.Failure(message: "No connection") }; h.working(in: .current); await me.look(); await h.shown(); _ = try await h.go("click", ["item": 1], in: .current); return "I clicked it." }
         me.typed("Click it"); await idle(me); expect(me.caption == "I clicked it." && heard().count == 2, "\(me.caption), \(heard().count)")
     }
     await test("an ordinary question takes one turn, as before") { let m = Mail(["Mia"]); let (me, heard) = try await desk(m) { _, _, _, _ in "Nine." }; me.typed("What's four and five?"); await idle(me); expect(heard().count == 1 && me.caption == "Nine.", "\(heard().count)") }

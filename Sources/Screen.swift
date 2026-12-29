@@ -22,7 +22,7 @@ actor Screen {
         /// How the last one was clicked, where the pretend cursor is, and what was typed where.
         var how = Press.left, typingInto: Int?, shifted = false
         /// The item the keyboard is on, whether that's the text of a plain document, and its words with the cursor.
-        var focused: Int?, document = false, selected = 0, mute = 0, folder: String?, text: (value: String, at: Int)?
+        var focused: Int?, document = false, browser = false, bar = false, selected = 0, mute = 0, folder: String?, text: (value: String, at: Int)?
         var typed: @MainActor (Int, Character) -> Void = { _, _ in }
         /// What an item is, whatever its number: the same row keeps its id when the list moves. And which window, where the keyboard is, and what's at a point.
         var ids: [Int: Int] = [:], window = 1, focus = 0, points: [Int: Int] = [:], boxes: [Int: CGRect] = [:], broken = false, visible = true, refuses = false, needsMouse = false
@@ -635,6 +635,22 @@ actor Screen {
         guard let e = element(AXUIElementCreateApplication(pid), "AXFocusedUIElement") else { return (nil, 0) }
         return (describe(e), token(e))
     }
+    /// Where the keyboard is in a browser: in its own bar, or in a page. And what's written there.
+    /// `odd`: in a browser's own bar, but neither an address nor a search. That could run code, so it always asks.
+    func place() -> (going: Bool, inPage: Bool, odd: Bool) {
+        #if TESTS
+        if let stage { let v = stage.text?.value ?? "", goes = Guard.goes(v); return (stage.browser && (stage.bar ? goes : Guard.isAddress(v)), !stage.bar, stage.browser && stage.bar && !goes) }
+        #endif
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.6)
+        guard let e = element(app, "AXFocusedUIElement") else { return (false, true, false) }
+        var up: AXUIElement? = e, page = false, whole = false, n = 0
+        while let u = up, n < 60 { let r = text(u, "AXRole"); if r == "AXWebArea" { page = true; break }; if r == "AXWindow" { whole = true; break }; up = element(u, "AXParent"); n += 1 }
+        let it = describe(e), v = value(e)
+        guard !it.secure, ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(it.role), !v.isEmpty, NSRunningApplication(processIdentifier: pid)?.bundleURL.map({ Guard.browses(at: $0) }) == true else { return (false, page || !whole, false) }
+        if whole, !page { let goes = Guard.goes(v); return (goes, false, !goes) }
+        return (Guard.isAddress(v), page || !whole, false)
+    }
     /// Whether the keyboard is in the text of an ordinary document on this Mac, where Return can only start a new line. Everything has to say so:
     /// the app itself says it edits text files, which mail, chat and browsers don't, and the text is in its real window and not on a page inside it.
     func inDocument() -> Bool {
@@ -658,6 +674,20 @@ actor Screen {
         AXUIElementSetMessagingTimeout(app, 0.3)
         guard let e = element(app, "AXFocusedUIElement"), !describe(e).secure else { return 0 }
         return max(0, selection(e)?.length ?? 0)
+    }
+    /// Where the text cursor is on the screen, if the app says.
+    func cursorBox() -> CGRect? {
+        #if TESTS
+        if stage != nil { return nil }
+        #endif
+        return element(AXUIElementCreateApplication(pid), "AXFocusedUIElement").flatMap(caret)
+    }
+    /// A box for searching. What's typed there changes nothing.
+    func searches(_ it: Item) -> Bool {
+        #if TESTS
+        if stage != nil { return it.role == "AXSearchField" }
+        #endif
+        return it.role == "AXSearchField" || text(it.element, "AXSubrole") == "AXSearchField"
     }
     /// The end of what's written where the keyboard is: in a terminal, the newest lines.
     func tail(_ most: Int = 3000) -> String {
@@ -1348,6 +1378,27 @@ extension Guard {
     @MainActor static func isHandsOff(_ app: NSRunningApplication) -> Bool { isPrivate(app) || names(app).contains(where: isHandsOff) || kind(app).runsCommands }
     private static let terminals = ["terminal", "iterm", "iterm2", "warp", "ghostty", "kitty", "alacritty", "wezterm", "hyper"]
     @MainActor static func isTerminal(_ app: NSRunningApplication) -> Bool { !isPrivate(app) && (kind(app).runsCommands || names(app).contains { n in terminals.contains { n.lowercased() == $0 } }) }
+    static func isSettings(_ app: NSRunningApplication) -> Bool { app.bundleIdentifier == "com.apple.systempreferences" }
+    /// Pages of System Settings where a click could give an app more power, change who gets in, or spend money. The user does those.
+    private static let guarded: Set<String> = [
+        "privacy & security", "accessibility", "full disk access", "screen & system audio recording", "input monitoring", "automation", "app management", "developer tools", "files & folders", "location services", "microphone", "camera",
+        "speech & recognition", "local network", "remote desktop", "bypass", "advanced", "filevault", "lockdown mode", "login items & extensions", "extensions", "users & groups", "login options", "touch id & password", "passwords", "autofill & passwords",
+        "device management", "profiles", "sharing", "lock screen", "internet accounts", "icloud", "apple account", "family", "wallet & apple pay", "payment & shipping", "sign-in & security", "screen time", "transfer or reset", "startup disk", "time machine", "vpn", "filters",
+    ]
+    /// `lines`: the window as read. The page is its title, or before anything was chosen, the row that's marked. A page that can't be named, or in another language, counts as one of those.
+    static func isGuarded(_ lines: [String], english: Bool) -> Bool {
+        func plain(_ s: String) -> String { s.replacing("\u{2011}", with: "-").replacing("\u{A0}", with: " ").trimmingCharacters(in: .whitespaces).lowercased() }
+        let title = plain(lines.dropFirst().first?.replacing("Window: ", with: "", maxReplacements: 1) ?? ""), chosen = lines.lazy.compactMap { $0.firstMatch(of: #/^\[\d+\] row "(.*?)".*\(selected\)/#).map { plain(String($0.1)) } }.first
+        guard english, let page = title.isEmpty ? chosen : title, !page.isEmpty, !page.contains("apple account") else { return true }
+        let all = plain(lines.joined(separator: "\n"))
+        return guarded.contains(page) || ["allow the application", "allow the app", "allow this app", "use your password to", "enter your password", "allow accessories"].contains(where: all.contains)
+    }
+    /// Buttons that only show more: a name ending in …, going back, and the pages listed under General.
+    static func onlyOpens(_ label: String) -> Bool {
+        let l = label.replacing("\u{A0}", with: " ").trimmingCharacters(in: .whitespaces).lowercased()
+        return (l.hasSuffix("…") && !["erase", "reset", "delete", "remove", "forget", "sign out", "password", "restore", "update", "install", "add", "turn"].contains(where: l.contains))
+            || ["back", "forward", "cancel", "done", "about", "storage", "language & region", "date & time", "airdrop & handoff", "autofill", "software update"].contains(l)
+    }
     /// A command line with nothing on it yet: “sam@mac ~ %” or “~/site$”. One sign, at the very end, so half a command, a percentage or another program's own prompt doesn't pass for one.
     static func isPrompt(_ line: String) -> Bool {
         let l = line.trimmingCharacters(in: .whitespaces)
@@ -1365,7 +1416,8 @@ extension Guard {
             case "cd": return rest.count < 2 && !(rest.first ?? "").hasPrefix("--")
             case "ls", "pwd", "whoami", "uptime", "df", "du", "sw_vers", "cal", "uname", "which": return true
             case "clear", "date": return rest.isEmpty
-            case "cat", "head", "tail", "wc", "grep", "sort", "uniq", "file", "stat", "open":
+            case "git", "ifconfig", "scutil", "node", "npm", "python3", "swift", "brew", "ruby", "java", "go", "cargo": return fine(step)
+            case "cat", "head", "tail", "wc", "grep", "sort", "uniq", "file", "stat", "open", "diff", "cmp", "md5", "shasum", "nl", "tree":
                 // Every file is looked up where it really is, so a private one asks like it would by its full path. What grep looks for isn't a file, and neither is a number of lines.
                 var whole = [step[0]], word = step[0] == "grep" && !rest.contains { $0.hasPrefix("-e") || $0.hasPrefix("-f") || $0.hasPrefix("--") }
                 for a in rest {
@@ -1451,16 +1503,41 @@ extension Guard {
         let words = Set(label.lowercased().split { !$0.isLetter }.map(String.init))
         return words.isDisjoint(with: ["search", "find", "filter", "subject"]) && words.contains { w in w.hasSuffix("message") || ["reply", "comment", "chat", "post"].contains(w) }
     }
-    /// `page` is the window as last read, or nil if that isn't all of it.
-    static func asksBeforeKey(_ combo: String, focus: (role: String, label: String)?, page: [String]? = nil) -> Bool {
+    /// Whether an app is a browser: it opens web pages.
+    static func browses(at url: URL) -> Bool { (Bundle(url: url)?.infoDictionary?["CFBundleURLTypes"] as? [[String: Any]] ?? []).contains { ($0["CFBundleURLSchemes"] as? [String] ?? []).contains("https") } }
+    /// Only a web address, and an ordinary one: a very long one could be carrying something away, and some kinds run code.
+    static func isAddress(_ s: String) -> Bool { s.count <= 200 && s.trimmingCharacters(in: .whitespacesAndNewlines).wholeMatch(of: #/(https?:\/\/)?([A-Za-z0-9-]+\.)+[A-Za-z]{2,}(:\d+)?([\/?#]\S*)?/#) != nil && !s.contains("@") }
+    /// What a browser's own bar may hold for Return to be only going somewhere, or looking something up.
+    static func goes(_ s: String) -> Bool { let t = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); return isAddress(s) || (t.count <= 300 && t.firstMatch(of: #/^[a-z][a-z0-9+.-]*:/#) == nil && !t.contains(where: \.isNewline)) }
+    /// A box that isn't for writing to someone, even if there's only an address in it.
+    static func isAddressBox(_ label: String) -> Bool { !talks(label) }
+    /// Return in a text of several lines sends in a chat, and starts a new line nearly everywhere else.
+    private static func sendsFromText(_ label: String, _ page: [String]?, inPage: Bool) -> Bool {
+        guard let page else { return true }
+        let words = Set(label.lowercased().split { !$0.isLetter }.map(String.init)), all = page.joined(separator: "\n"), items = page.compactMap { $0.wholeMatch(of: #/\[\d+\] ([a-z ]+) "(.*?)"( =.*| \(.*)?/#.dotMatchesNewlines()) }.map { (kind: String($0.1), label: String($0.2).lowercased()) }
+        guard items.count == page.count(where: { $0.hasPrefix("[") }), !foreign(all) else { return true }
+        // An email has a subject, and goes out by a button.
+        if items.contains(where: { ["text field", "combo box", "text area"].contains($0.kind) && $0.label.hasPrefix("subject") }) { return false }
+        if talks(label) || !words.isDisjoint(with: ["type", "say", "write", "send", "aa"]) { return true }
+        if label.isEmpty, inPage { return true } // nobody can say what it is
+        return items.contains { $0.kind == "button" && !Set($0.label.split { !$0.isLetter }.map(String.init)).isDisjoint(with: ["send", "post", "submit", "publish", "tweet", "comment"]) }
+    }
+    /// `page` is the window as last read, or nil if that isn't all of it. `going`: the keyboard is in a browser's own bar, or a box that holds only a web address. `inPage`: it's inside a web page.
+    static func asksBeforeKey(_ combo: String, focus: (role: String, label: String)?, page: [String]? = nil, going: Bool = false, inPage: Bool = true) -> Bool {
         let keys = Set(combo.split(separator: "+").map(String.init)), writing = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXIncrementor"].contains(focus?.role ?? "")
         // Return sends from a message box. In a one-line field it searches or goes. Many message boxes are one-line fields too, so go by their name as well.
         if !keys.isDisjoint(with: ["return", "enter"]) {
             if combo == "shift+return" { return false }
-            if keys.count > 1 || focus?.role == "AXTextArea" { return true }
+            if going { return false }
+            if keys.count > 1 { return true }
+            if focus?.role == "AXTextArea" { return sendsFromText(focus?.label ?? "", page, inPage: inPage) }
             if writing { return talks(focus?.label ?? "") }
             // Elsewhere it presses what's selected, or the window's main button. That matters only if something here does.
-            if let focus, ["AXButton", "AXLink", "AXMenuItem", "AXPopUpButton", "AXMenuButton"].contains(focus.role), asksBeforeClicking(role: focus.role, label: focus.label) { return true }
+            if let focus, ["AXButton", "AXLink", "AXMenuItem", "AXPopUpButton", "AXMenuButton"].contains(focus.role) {
+                // The one it's on is the one it presses.
+                if !focus.label.isEmpty { return asksBeforeClicking(role: focus.role, label: focus.label, paying: page.map { isPaying($0.joined(separator: "\n")) } ?? true) || page.map { foreign($0.joined(separator: "\n")) } ?? true }
+                return true
+            }
             return page.map(risky) ?? true
         }
         // Space presses a button that has been tabbed to.
@@ -1592,6 +1669,8 @@ extension Guard {
     /// Whether this model can see pictures at all, and whether macOS lets Fen take them. Only read here: this never asks macOS.
     var sees = true
     private var looking: String?           // a harmless command it typed in a terminal, waiting for its Return
+    lazy var settings: (NSRunningApplication) -> Bool = { Guard.isSettings($0) }
+    var english = Locale.preferredLanguages.first?.hasPrefix("en") == true
     lazy var terminal: (NSRunningApplication) -> Bool = { Guard.isTerminal($0) }
     lazy var allowed: () -> Bool = { CGPreflightScreenCaptureAccess() }
     private var opening: URL?              // the app a page or file was just opened in, until the next look
@@ -1603,7 +1682,7 @@ extension Guard {
     let watcher = Watcher()
     #if TESTS
     var job: Run? { run }
-    func see(_ app: NSRunningApplication) { current = app }
+    func working(in app: NSRunningApplication) { current = app }
     #endif
     var pace = Pace()
     /// Whether Fen may still read an app: allowed by macOS, still running, and not private or hidden, which the user can change at any moment.
@@ -1758,7 +1837,10 @@ extension Guard {
             watched.insert(app.processIdentifier)
             step("Looking at \(name(app))")
             defer { keepWatching(app) }
-            do { _ = try await see(app, wait: wait ?? 8); await shown(); return Self.shows(await screen.lines(of: app.processIdentifier).joined(separator: "\n")) } catch let p as Screen.Problem {
+            // An app that's only just starting has no window for a moment.
+            let end = pace.now() + (wait ?? 8)
+            while (try? await see(app)) == nil, pace.now() < end { try await pace.sleep(0.3) }
+            do { _ = try await see(app, wait: 2); await shown(); return Self.shows(await screen.lines(of: app.processIdentifier).joined(separator: "\n")) } catch let p as Screen.Problem {
                 return say("\(name(app)) is open. \(p.message) If it has no window, cmd+n or its menus usually make one.")
             }
         }
@@ -1810,7 +1892,7 @@ extension Guard {
                 if (now[0]["text"] as? String)?.hasSuffix("Nothing visible changed.") != true || Date.now >= end { return now + say("(Words only: pictures are off.)") }
             }
         }
-        guard terminal(app) || !Guard.isHandsOff(app) else { throw Screen.Problem(message: "\(name(app)) can be read but not controlled.") }
+        guard terminal(app) || settings(app) || !Guard.isHandsOff(app) else { throw Screen.Problem(message: "\(name(app)) can be read but not controlled.") }
         guide.ghost(true)
         defer { guide.outline(nil) } // however this ends, the box goes with it
         return try await go(tool, args, in: app, wait: wait)
@@ -1827,7 +1909,7 @@ extension Guard {
         guard may(app) else { throw Screen.Problem(message: "\(name(app)) can't be read any more, so nothing was done. Tell the user.") }
         let same = Self.signature(tool, args), wordless = await screen.wordless()
         // Twice can be bad luck. After that it's not going to work, and pressing on could do harm. Unless something changed in the meantime, or the app never says.
-        if !wordless, let last = tries[same], last.times > 1, let told, Set(last.window.map(Screen.bare)) == Set(told.lines.map(Screen.bare)) { run?.note("\(tool): not repeated a third time"); throw Screen.Problem(message: "This was done twice already and nothing visible changed, so it wasn't done again. Try something different: another control, a menu, the keyboard, or look with picture to see what's really there. If nothing works, tell the user what's in the way.") }
+        if !wordless, let last = tries[same], last.times > 1, let told, Set(last.window.map(Screen.bare)) == Set(told.lines.map(Screen.bare)) { run?.note("\(tool): not repeated a third time"); throw Screen.Problem(message: "This was done twice already and nothing visible changed, so it wasn't done again. Try something different: another control, a menu, the keyboard, look with picture to see what's really there, or do it in Terminal. If nothing works, tell the user what's in the way.") }
         // What the model chose, as it was shown. Reading again would quietly put new things under the old numbers.
         let list = tool == "steps" ? args["steps"] as? [[String: Any]] ?? [] : [args]
         var pins: [Int: Screen.Item] = [:]
@@ -1990,6 +2072,7 @@ extension Guard {
     }
     private func perform(_ tool: String, _ args: [String: Any], in app: NSRunningApplication) async throws {
         let n = (args["item"] as? NSNumber)?.intValue
+        if settings(app), tool != "scroll" { return try await adjust(tool, args, in: app) }
         if terminal(app), tool != "scroll" { return try await command(tool, args, in: app) }
         switch tool {
         case "click", "click_at":
@@ -2061,7 +2144,8 @@ extension Guard {
             guard let it else { throw Screen.Problem(message: "No field is focused. Click one first.") }
             step("Typing in \(name(app))")
             let place = await screen.place(it)
-            if n != nil { try await walk(to: place, saying: "Typing in \(name(app))"); guide.tap() }
+            try await walk(to: place, saying: "Typing in \(name(app))")
+            if n != nil { guide.tap() }
             let watched = place?.visible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             defer { guide.stopTyping() }
             let guide = guide
@@ -2074,10 +2158,17 @@ extension Guard {
             guard !Guard.isSystemKey(keys) else { throw Screen.Problem(message: "\(keys) belongs to macOS, and keys pressed here only reach the app, so nothing was pressed. To open an app, use open_app.") }
             let (focus, held) = await screen.keyboard()
             let means = await screen.meaning(keys), warned = await warned(args), seen = await screen.glimpse()
-            // Only a new line in a plain document. The model's own warning still counts.
-            func onlyNewline() async -> Bool { let plain = await screen.inDocument(), page = await screen.page(); return plain && !Guard.asksBeforeNewline(label: focus?.label ?? "", page: page) }
-            let newline = if keys == "return", focus?.role == "AXTextArea", args["lasting"] as? Bool != true { await onlyNewline() } else { false }
-            let page = await screen.page(), asks = !newline && Guard.asksBeforeKey(keys, focus: focus.map { ($0.role, $0.label) }, page: page)
+            let sends = keys.contains("return") || keys.contains("enter")
+            /// Whether this key needs an OK as things are now. The model's own warning still counts for Return.
+            func asksNow() async -> Bool {
+                let page = await screen.page()
+                guard sends else { return Guard.asksBeforeKey(keys, focus: focus.map { ($0.role, $0.label) }, page: page) }
+                if args["lasting"] as? Bool == true { return true }
+                if keys == "return", focus?.role == "AXTextArea", await screen.inDocument(), !Guard.asksBeforeNewline(label: focus?.label ?? "", page: page) { return false }
+                let at = await screen.place()
+                return at.odd || Guard.asksBeforeKey(keys, focus: focus.map { ($0.role, $0.label) }, page: page, going: at.going && (!at.inPage || Guard.isAddressBox(focus?.label ?? "")), inPage: at.inPage)
+            }
+            let asks = await asksNow()
             let writing = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(focus?.role ?? ""), matters = Targets.matters(role: "AXMenuItem", label: means) || asks
             var waited = false
             if matters {
@@ -2086,19 +2177,20 @@ extension Guard {
                 waited = try await sure(means.isEmpty ? (keys.contains("delete") ? "Delete" : "Send") : means, owners: on == nil ? nil : await screen.beside(on!)?.group, in: app)
             }
             if asks || Guard.asksBeforeMenu(means) || warned {
-                try await confirm(means.isEmpty ? "Press \(keys)?" : "Press \(keys), for “\(Self.clean(means))”?", await about(app, sending: keys.contains("return") || keys.contains("enter")))
+                try await confirm(means.isEmpty ? "Press \(keys)?" : "Press \(keys), for “\(Self.clean(means))”?", await about(app, sending: sends), why: "keyboard on \(focus?.role ?? "nothing it can name")\((focus?.label ?? "").isEmpty ? ", without a name" : "")")
                 waited = true
             }
             try await waitUntilSeen(app)
             step("Pressing \(keys)")
             if matters || waited { try await still(seen, waited: waited, in: app) { await screen.focus() == held } }
             // Without an OK, what made it harmless has to be true at the last moment, too.
-            if newline {
-                guard (try? await screen.again(name: name(app))) != nil, await onlyNewline(), await screen.focus() == held else { throw Screen.Problem(message: "The window changed just before Return, so nothing was pressed. Look again.") }
+            if sends, !waited {
+                guard (try? await screen.again(name: name(app))) != nil, await !asksNow(), await screen.focus() == held else { throw Screen.Problem(message: "The window changed just before Return, so nothing was pressed. Look again.") }
                 try Run.check()
             }
             if !matters, !writing { targets.wander() }
             Run.now?.starts("pressed \(keys)")
+            guide.presses(keys)
             try await screen.key(keys, on: (held, seen.window))
         case "scroll":
             let it: Screen.Item? = if let n { try await screen.item(n) } else { nil }
@@ -2106,6 +2198,7 @@ extension Guard {
             step("Scrolling \(name(app))")
             guard let way = Screen.Way(rawValue: args["direction"] as? String ?? "") else { throw Screen.Problem(message: "Say which way: up, down, left or right.") }
             let seen = await screen.glimpse()
+            if let it, let at = await screen.place(it) { try await walk(to: at, saying: "Scrolling \(name(app))") }
             Run.now?.starts("scrolled \(way.rawValue)")
             try await screen.scroll(way, at: it, times: max(1, min(10, (args["times"] as? NSNumber)?.intValue ?? 1)), after: seen.window)
         default: throw Screen.Problem(message: "There’s no such tool.")
@@ -2139,6 +2232,54 @@ extension Guard {
         }
         return nil
     }
+    /// In System Settings, looking around is free, a change takes an OK, and pages that decide who may do what are only for the user.
+    private func adjust(_ tool: String, _ args: [String: Any], in app: NSRunningApplication) async throws {
+        let called = name(app), theirs = Screen.Problem(message: "Only the user can change things on this page of \(called). Nothing was done. You can read it and go to other pages. Tell them what to change, and where. Don't do it another way, with a command either.")
+        func lines() async -> [String] { await screen.lines(of: app.processIdentifier) }
+        func title() async -> String { await lines().dropFirst().first ?? "" }
+        /// After an OK: the same page as when it was asked about, and still not one of those.
+        func ask(_ text: String, _ detail: String) async throws {
+            let page = await title(), window = await screen.glimpse().window
+            if Guard.isGuarded(await lines(), english: english) { throw theirs }
+            try await confirm(text, detail)
+            guard may(app), let now = try? await screen.again(name: called), now.window == window, await title() == page else { throw Screen.Problem(message: "\(called) changed while the user was asked, so nothing was done. Look again.") }
+            if Guard.isGuarded(await lines(), english: english) { throw theirs }
+        }
+        try await waitUntilSeen(app)
+        switch tool {
+        case "click":
+            guard let n = (args["item"] as? NSNumber)?.intValue else { throw Screen.Problem(message: "Say which item.") }
+            guard args["how"] as? String ?? "click" == "click" else { throw Screen.Problem(message: "Only plain clicks in \(called).") }
+            let it = try await screen.item(n), label = Self.clean(it.label), free = it.role == "AXRow" || ["AXTextField", "AXSearchField"].contains(it.role) || (it.role == "AXButton" && english && Guard.onlyOpens(label))
+            guard !label.lowercased().contains("password") else { throw theirs }
+            let window = await screen.glimpse().window
+            // Opening something from one of those pages could already be a step towards a change.
+            if it.role == "AXButton", free, !["back", "forward", "cancel", "done"].contains(label.lowercased()), Guard.isGuarded(await lines(), english: english) { throw theirs }
+            if !free { try await ask("Change “\(label.isEmpty ? String((args["what"] as? String ?? "something without a name").prefix(60)) : String(label.prefix(80)))” in \(called)?", "In \(called): \(await title().replacing("Window: ", with: "", maxReplacements: 1))") }
+            step("Clicking “\(label)”")
+            try await walk(to: await screen.place(it), saying: "Clicking “\(label)”")
+            run?.starts("clicked “\(label.prefix(80))” in \(called)")
+            try await screen.press(it, careful: true, after: window)
+            guide.tap()
+        case "type":
+            guard let words = args["text"] as? String, !words.isEmpty, !words.contains(where: \.isNewline) else { throw Screen.Problem(message: "Say what to type, on one line.") }
+            let it = if let n = (args["item"] as? NSNumber)?.intValue { try await screen.item(n) } else { await screen.focused() }
+            guard let it, ["AXTextField", "AXSearchField"].contains(it.role) else { throw Screen.Problem(message: "Say which field.") }
+            if await !screen.searches(it) { try await ask("Type this in \(called)?", words) }
+            step("Typing in \(called)")
+            run?.starts("typed in \(called): \(words.prefix(80))")
+            try await screen.type(words, into: it, replace: args["replace"] as? Bool ?? false, tick: nil)
+        case "press":
+            let keys = Guard.normal(args["keys"] as? String ?? ""), on = (focus: await screen.focus(), window: await screen.glimpse().window)
+            guard !Guard.isSystemKey(keys) else { throw Screen.Problem(message: "\(keys) belongs to macOS, so nothing was pressed.") }
+            if !["escape", "esc", "cmd+f", "cmd+["].contains(keys) { try await ask("Press \(keys) in \(called)?", "In \(called): \(await title().replacing("Window: ", with: "", maxReplacements: 1))") }
+            step("Pressing \(keys)")
+            run?.starts("pressed \(keys) in \(called)")
+            guide.presses(keys)
+            try await screen.key(keys, on: on)
+        default: throw Screen.Problem(message: "That doesn't work in \(called). Use click with an item number, type, press or scroll.")
+        }
+    }
     /// In a terminal, words are commands, so the rules for commands count: the user sees exactly what goes in, each time. A new window is the only thing that's free.
     /// What it says changes all the time, so what has to stay the same is the window, the place in it, and that nobody is being asked for a password or a yes.
     private func command(_ tool: String, _ args: [String: Any], in app: NSRunningApplication) async throws {
@@ -2168,6 +2309,7 @@ extension Guard {
             }
             step("Pressing \(keys)")
             run?.starts("pressed \(keys) in \(called)")
+            guide.presses(keys)
             try await screen.key(keys, on: on)
         case "type":
             guard let words = args["text"] as? String, !words.trimmingCharacters(in: .whitespaces).isEmpty else { throw Screen.Problem(message: "Say what to type.") }
@@ -2188,6 +2330,7 @@ extension Guard {
             looking = looks && !send ? words : nil
             step("Typing in \(called)")
             run?.starts("typed in \(called): \(words.prefix(80))")
+            if let at = await screen.cursorBox() { try await walk(to: (at, true), saying: "Typing in \(called)"); try await ready(on) }
             try await screen.strike(words, on: on)
             guard send else { return }
             // Return goes only after words that can be seen there. If something else came up, they aren't, and Return would answer that instead.
@@ -2204,6 +2347,7 @@ extension Guard {
             if !["AXTextArea", "AXRadioButton", "AXTab"].contains(it.role) { try await confirm("Click “\(Self.clean(it.label))” in \(called)?", "In \(called)") }
             try Run.check()
             step("Clicking “\(Self.clean(it.label))”")
+            try await walk(to: await screen.place(it), saying: "Clicking “\(Self.clean(it.label))”")
             run?.starts("clicked “\(it.label.prefix(80))” in \(called)")
             try await screen.press(it, careful: true, after: window)
         default: throw Screen.Problem(message: "That doesn't work in a terminal. Use type, press or click with an item number.")
@@ -2424,7 +2568,8 @@ extension Guard {
         throw Screen.Problem(message: "The window changed \(waited ? "while waiting for the user" : "since you last looked"), so nothing was done. Look again, and make sure it's still the right one.")
     }
     /// One OK for one action. Nothing remembers it, so the next one is judged by itself.
-    private func confirm(_ title: String, _ detail: String) async throws {
+    private func confirm(_ title: String, _ detail: String, why: String = "") async throws {
+        if !why.isEmpty { run?.note("asking: \(why)") }
         let began = Date.now, yes = await approve(title, detail)
         asking += Date.now.timeIntervalSince(began); asked = yes ? "allowed once, " : "not allowed, "
         try Run.check()

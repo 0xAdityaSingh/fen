@@ -192,6 +192,8 @@ enum Guard {
         let text = (input["command"] ?? input["file_path"]) as? String ?? ""
         let low = text.lowercased()
         if [".ssh", ".aws", ".gnupg", ".netrc", "keychain", "find-generic-password", "find-internet-password", ".claude/.credentials", ".config/anthropic"].contains(where: low.contains) { return .never }
+        // Who may do what on this Mac. The same as those pages in System Settings: a command mustn't be the way around them.
+        if tool == "Bash", low.contains("tcc.db") || !Set(low.split { !$0.isLetter && !$0.isNumber }.map(String.init)).isDisjoint(with: ["tccutil", "spctl", "csrutil", "fdesetup", "sysadminctl", "dscl", "dseditgroup", "pwpolicy"]) { return .never }
         switch tool {
         case "WebSearch": return .allow
         case let t where t.hasPrefix("mcp__screen__"): return .allow // Hands asks, once it knows exactly what is being clicked
@@ -213,7 +215,9 @@ enum Guard {
         case .never: return (false, "Not allowed: admin commands, passwords and keys are off limits.")
         case .ask:
             let began = Date.now, yes = await approve(Claude.title(tool, input), Claude.detail(input))
-            run?.note("\(script ? "script" : tool): asked, \(yes ? "allowed once" : "not allowed"), \(Int(Date.now.timeIntervalSince(began))) s waiting for the user")
+            // Which programs, never what they were given.
+            let which = tool != "Bash" ? "" : " (" + (split(input["command"] as? String ?? "")?.compactMap(\.first).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ") ?? "more than plain steps") + ")"
+            run?.note("\(script ? "script" : tool)\(which): asked, \(yes ? "allowed once" : "not allowed"), \(Int(Date.now.timeIntervalSince(began))) s waiting for the user")
             if yes { return (true, "") }
             guard script else { return (false, "The user said no. Stop, and don't try another way.") }
             run?.mayScript = false
@@ -251,6 +255,16 @@ enum Guard {
         let rest = Array(words.dropFirst()), paths = rest.filter { !$0.hasPrefix("-") }
         switch tool {
         case "ls", "pwd", "mdfind", "mdls", "whoami", "uptime", "df", "du", "sw_vers", "cal", "echo", "which", "basename", "dirname", "stat", "system_profiler", "tr", "cut", "uname", "hostname", "id", "vm_stat", "sleep": return true
+        case "git": // only looking, at what's there or in a folder of the user's own
+            var a = rest
+            if a.first == "-C" { guard a.count > 1, named(a[1]) else { return false }; a.removeFirst(2) }
+            guard let what = a.first, !a.contains(where: { w in w.contains(":") || ["-c", "--output", "--ext-diff", "--exec", "--upload-pack", "-O", "--no-index", "--textconv"].contains { w.hasPrefix($0) } }) else { return false }
+            return ["status", "log", "diff", "show", "rev-parse", "describe", "shortlog", "blame", "ls-files"].contains(what) || (["branch", "remote", "tag", "stash"].contains(what) && (a.count == 1 && what != "stash" || ["-v", "-vv", "-a", "-r", "--list", "list"].contains(a.dropFirst().joined(separator: " "))))
+        case "diff", "cmp", "md5", "shasum", "nl", "tree", "less", "more":
+            return !rest.contains { ["-o", "--o", "-c", "--from", "--to", "+", "-k", "-l"].contains(where: $0.hasPrefix) } && paths.allSatisfy { readable($0) }
+        case "ifconfig": return rest.count < 2
+        case "scutil": return rest.first == "--get"
+        case "node", "npm", "python3", "swift", "brew", "ruby", "java", "go", "cargo": return rest == ["--version"] || rest == ["-v"] && tool != "python3"
         case "lsappinfo": return ["front", "list", "visibleProcessList", "find"].contains(rest.first) // which apps are open, like ps
         case "sysctl": return !rest.contains { $0.contains("=") || $0.hasPrefix("-w") || $0.hasPrefix("-f") }
         case "ps": // E shows what programs keep to themselves
@@ -601,8 +615,12 @@ struct Claude {
         Carry on where the user is. Each request starts with a note about the app and page in front of them. If the task belongs there, such as \
         drafting an email with their mail open, do it there: look, then click and type. Don't open a new tab, window, link or app for something the \
         current page can do, unless they ask for one. If screen access is off and the task needs it, say so instead of opening something else.
-        For everything else use commands: `open` for folders, files, apps and websites, `mdfind` to find things (try it before `find`; give `find` a likely folder such as Desktop, Documents or Downloads, never the whole home folder, where cloud files can hang it), \
-        and `osascript` only for what neither those nor the screen tools can do. Run one simple command per call, without chaining, and give each a short plain description, \
+        Do things the way a person would, on the screen, where the user can watch: open_app for the app, then its sidebars, menus, buttons and search. For a setting, open System Settings and click to it. \
+        For a website, use the address bar of their browser. To open a file or folder, `open` is fine, like a double-click. \
+        Always in this order. First the screen, and if one way there doesn't work, another one there. Second, if the screen can't do it, a command in Terminal, where they can see it: open_app Terminal, cmd+n for a window of your own, type the command with enter, and read what it says. \
+        Last, only if Terminal can't do it either, the same command directly. Don't give up before that. But none of these is ever a way around a no from the user, or around something the app says only the user may do. If the user names a way, use that one. \
+        What you only need to know for yourself, such as where a file is or a fact about the Mac, you may look up directly: `mdfind` finds files (try it before `find`; give `find` a likely folder such as Desktop, Documents or Downloads, never the whole home folder, where cloud files can hang it). \
+        Use `osascript` last of all. Run one simple command per call, without chaining, and give each a short plain description, \
         because the user may see it. Use full paths. Don't ask for permission in words: just do it, and the app stops you when something needs their OK. \
         To delete something, move it to the Trash. If the user declines a step, stop and don't work around it, unless the answer you get back says how to carry on.
         Get things ready yourself: use open_app to open an app, and its menus or cmd+n for a new window or document. Ask the user to set something up only after that didn't work. If they say to use the screen and not scripts, do that.
@@ -620,7 +638,7 @@ struct Claude {
         Other replies are only words, without brackets. \
         With the screen tools, act on item numbers from the latest look, send actions you already know together with steps, check what comes back, and stop as soon as the task is done. \
         For new lines, put them in the text you type rather than pressing return. To add something in the middle of a text, type it with after or before, then read the line it says the cursor is on, and undo with cmd+z if it's wrong. \
-        If something didn't work twice, don't do it a third time: use another control, a menu, or a picture. \
+        If something didn't work twice, don't do it a third time: use another control, a menu or a picture, and after that Terminal. \
         Don't look when the request has nothing to do with the screen.
         """
     }
@@ -766,6 +784,9 @@ enum Keys: String, CaseIterable {
     var modifiers: Int { switch self { case .control: controlKey; case .option: optionKey; case .both: controlKey | optionKey } }
     var spoken: String { switch self { case .control: "Control and Space"; case .option: "Option and Space"; case .both: "Control, Option and Space" } }
 
+    var flags: NSEvent.ModifierFlags { switch self { case .control: .control; case .option: .option; case .both: [.control, .option] } }
+    /// Others to try when these don't get through. Two modifier keys first: few apps use those.
+    var other: Keys { [Keys.both, .control, .option].first { $0 != self && !$0.taken } ?? .both }
     /// The user's choice, or else the first that macOS doesn't use itself.
     static func load() -> Keys { UserDefaults.standard.string(forKey: "keys").flatMap(Keys.init) ?? allCases.first { !$0.taken } ?? .control }
     /// With more than one keyboard language, macOS switches between them with ⌃ Space, and Fen would never hear it.
@@ -842,7 +863,25 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
     private(set) var upset = false          // the last job didn't work out
     var work: Work { caption == "Thinking" ? .thinking : caption.hasPrefix("Looking") || caption.hasPrefix("Read") || caption.hasPrefix("Search") ? .looking : .doing }
     var shown = UserDefaults.standard.object(forKey: "shown") as? Bool ?? true { didSet { UserDefaults.standard.set(shown, forKey: "shown"); onShown() } }
-    var keys = Keys.load() { didSet { UserDefaults.standard.set(keys.rawValue, forKey: "keys"); onKeys() } }
+    var keys = Keys.load() { didSet {
+        #if !TESTS
+        UserDefaults.standard.set(keys.rawValue, forKey: "keys")
+        #endif
+        onKeys()
+    } }
+    /// The keys it has already said this about. The user may well want them to go to the other app.
+    @ObservationIgnored private var offered = Set(UserDefaults.standard.stringArray(forKey: "keysOffered") ?? [])
+    /// Fen's keys were pressed, and never got here.
+    func unheard() async {
+        guard !busy, !listening, phase == .rest, tour == nil, !offered.contains(keys.rawValue) else { return }
+        offered.insert(keys.rawValue)
+        #if !TESTS
+        UserDefaults.standard.set(Array(offered), forKey: "keysOffered")
+        #endif
+        let old = keys, new = keys.other, said = await question("Another app takes \(old.rawValue) before I can hear it. Use \(new.rawValue) for me instead?", ["Use \(new.rawValue)", "Keep \(old.rawValue)"])
+        guard keys == old else { return show(.rest) }
+        if let said, said == "Use \(new.rawValue)" || Targets.agrees(said) { keys = new; flash("Done. Press \(new.rawValue) to talk.") } else if said != nil { flash("Okay. You can change it at the bottom of my menu.") } else { show(.rest) }
+    }
     @ObservationIgnored var onKeys: () -> Void = {}
     var sounds = Sound.on { didSet { Sound.on = sounds; Sound.done.play() } }
     @ObservationIgnored var onShown: () -> Void = {}
@@ -1948,6 +1987,7 @@ final class BodyHost: NSHostingView<DotBody> {
     private var windows: [NSPanel] = []
     private var monitors: [Any?] = []
     private var hotKey: EventHotKeyRef?
+    private lazy var unheard = Unheard(mine: { [me] in me.keys.flags }) { [me] in Task { await me.unheard() } }
     private static let log = Logger(subsystem: "local.dot", category: "menu")
 
     func applicationDidFinishLaunching(_: Notification) {
@@ -1990,6 +2030,7 @@ final class BodyHost: NSHostingView<DotBody> {
         monitors = [
             NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in self?.hover() },
             NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] e in self?.hover(); return e },
+            NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] _ in self?.unheard.changed() },
         ]
     }
     /// Opening Fen again while it runs switches to the new version, if there is one.
@@ -2028,10 +2069,10 @@ final class BodyHost: NSHostingView<DotBody> {
         InstallEventHandler(GetApplicationEventTarget(), { _, _, me in
             guard let me else { return noErr }
             let app = Unmanaged<AppDelegate>.fromOpaque(me).takeUnretainedValue()
-            MainActor.assumeIsolated { app.me.toggle() }
+            MainActor.assumeIsolated { app.unheard.hears(); app.me.toggle() }
             return noErr
         }, 1, &pressed, Unmanaged.passUnretained(self).toOpaque(), nil)
-        me.onKeys = { [weak self] in self?.register() }
+        me.onKeys = { [weak self] in self?.unheard.reset(); self?.register() }
         register()
     }
     private func register() {

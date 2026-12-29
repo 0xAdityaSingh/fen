@@ -92,7 +92,7 @@ private func near(_ a: CGPoint, _ b: CGPoint, _ d: CGFloat = 1) -> Bool { hypot(
     await test("a mouse left alone doesn't hold Fen up, wherever it is") {
         let a = await one(); a.guide.user = Hand(at: { CGPoint(x: 700, y: 700) }, down: { false }, rested: { 3 })
         let began = Date.now; await a.click(1)
-        expect(a.done.count == 1 && Date.now.timeIntervalSince(began) < 0.4, "took \(Date.now.timeIntervalSince(began)) s")
+        expect(a.done.count == 1 && Date.now.timeIntervalSince(began) < 1, "took \(Date.now.timeIntervalSince(began)) s")
     }
     await test("a drag borrows the real mouse, says so, and gives it back") {
         let a = await one()

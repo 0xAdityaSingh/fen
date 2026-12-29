@@ -35,7 +35,7 @@ struct Arrow: Shape {
 /// The pointer as drawn. `at` is its tip, within `area`.
 struct PointerMark: View {
     let at: CGPoint, showing: Showing, tint: Color, area: CGSize, taps: Int
-    var awaiting = false
+    var awaiting = false, pressing: String? = nil
 
     var body: some View {
         if showing != .away {
@@ -51,7 +51,7 @@ struct PointerMark: View {
                         }
                         .opacity(showing == .paused ? 0.45 : 1).offset(x: at.x, y: at.y)
                 }
-                if let words = showing.says ?? (awaiting ? "Waiting for a response" : nil) {
+                if let words = showing.says ?? pressing ?? (awaiting ? "Waiting for a response" : nil) {
                     let spot = Self.label(for: words, at: at, in: area)
                     Text(words).font(Font(Self.font as CTFont)).foregroundStyle(Written.ink).frame(width: spot.width, height: spot.height)
                         .background { Written.card(spot.height / 2) }.offset(x: spot.minX, y: spot.minY).transition(.opacity)

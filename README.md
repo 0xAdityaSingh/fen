@@ -96,6 +96,7 @@ The first build makes a signing certificate that only your Mac uses, so macOS re
 | Start or stop talking | <kbd>Control</kbd> <kbd>Space</kbd>, or click Fen |
 | Keep talking through pauses | Turn on **Keep listening** in Fen’s menu. Say “stop listening” or click Stop to end the session. |
 | Clear Fen's drawings | Say "clear the screen", or point at Fen and click **Clear drawings** |
+| Another app uses the same keys | Fen notices after two tries, and offers others. Once for each |
 | Use other keys to talk | Click **⌃ Space to talk** at the bottom of Fen's menu |
 | Type instead | Click Fen in the menu bar |
 | Stop what it's doing | <kbd>Esc</kbd> twice, or type or say “stop” |
@@ -127,6 +128,7 @@ If Fen can't hear you, turn on Dictation in System Settings › Keyboard. It nee
 - **Notice changes in pictures**, under **Access**, is off until you turn it on. While a job is on, Fen then compares small grey copies of the window, on your Mac, and drops them at once. Your model is told that something changed, but isn't sent the copies.
 - About once a day, Fen asks GitHub for its newest version number. Nothing about you is sent, and it never installs anything by itself. Turn it off under **Access**.
 - In a terminal, Fen may open a new window or tab by itself. On an empty command line it may also run commands that only look around, such as `cd`, `ls` and `pwd`, and read files that aren't private with `cat` or `grep`. What it reads goes to your model, like the rest of the window. Before it types or presses anything else, it shows you exactly what, each time. It never types admin commands there, and never answers a password or permission question, such as Claude Code's.
+- In System Settings, Fen may go from page to page, search and read. It asks before it changes anything. On pages such as Privacy & Security, Users & Groups, passwords and login items, it can only look, so it can't give itself or another app more access. If your Mac isn't in English, it can only look and go from page to page.
 - Password fields and password managers are never read. You can hide other apps under **Access**.
 - Fen is early software that controls your computer, and models make mistakes. Read what it asks before you press Allow. The word list that decides when to ask is English; in other languages it also relies on the model's own warning.
 
@@ -154,6 +156,7 @@ build.sh     builds, signs and checks Fen.app
 | `Targets.swift` | Notices when more than one thing fits, so Fen asks |
 | `Guide.swift`, `Pointer.swift` | Move the character and draw its pointer |
 | `Displays.swift` | Places on one or more displays |
+| `Unheard.swift` | Notices when another app takes Fen's keys |
 | `Sight.swift` | When a model gets a picture, and how many |
 | `Rich.swift` | Shows Markdown and links in answers |
 | `Words.swift` | Shows answers while the model writes them |
