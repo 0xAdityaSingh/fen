@@ -1,17 +1,19 @@
 import AppKit
 import SwiftUI
 
-/// Where Fen is, and how it moves: parked, carried by the user, or holding their mouse while it works.
+/// Where Fen is, and how it moves: parked, carried by the user, or beside its own pointer while it works.
 /// Points are global, from the top left of the main screen, as Accessibility and CGEvent use them.
 @MainActor @Observable final class Guide {
-    private(set) var helping = false        // holding the mouse
+    private(set) var helping = false        // working, beside its pointer
+    private(set) var showing = Showing.away // its pointer
+    private(set) var awaiting = false       // it pressed something, and nothing has changed yet
     private(set) var carried = false        // the user is holding Fen
-    private(set) var mouse = CGPoint.zero
+    private(set) var pointer = CGPoint.zero // where that points
     private(set) var dot = CGPoint.zero
     private(set) var lean = 0.0
-    private(set) var pulling = false
     private(set) var target: CGRect?        // outlined, in Fen's color
     private(set) var taps = 0
+    private(set) var tapped: CGPoint?       // where it last clicked
     struct Key: Identifiable, Equatable { let id: Int; let text: String }
     private(set) var caret: CGRect?         // where it's typing
     private(set) var strokes = 0
@@ -23,34 +25,41 @@ import SwiftUI
     @ObservationIgnored private var layer: NSPanel?
     @ObservationIgnored private var body: NSPanel?
     @ObservationIgnored private var bubble: NSPanel?
-    @ObservationIgnored private var heading = CGVector.zero
     @ObservationIgnored private var speed = CGVector.zero
     @ObservationIgnored private var spot = CGPoint.zero     // where it's parked
     @ObservationIgnored private var life: Task<Void, Never>?
 
-    static let bodySize = CGSize(width: 130, height: 130), bubbleSize = CGSize(width: 400, height: 430)
+    nonisolated static let bodySize = CGSize(width: 130, height: 130), bubbleSize = CGSize(width: 400, height: 430)
 
     func attach(layer: NSPanel, body: NSPanel?, bubble: NSPanel?) {
         self.layer = layer; self.body = body; self.bubble = bubble
         let kept = UserDefaults.standard.array(forKey: "spot") as? [Double] ?? []
-        let area = NSScreen.screens.first.map(Self.usable) ?? .zero
+        let area = Display.all().first?.usable ?? .zero
         dot = clamp(kept.count == 2 ? CGPoint(x: kept[0], y: kept[1]) : CGPoint(x: area.midX, y: area.maxY - 38))
         spot = dot
         arrange()
         touch()
     }
 
-    private static func here() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
-    private static func flip(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: (NSScreen.screens.first?.frame.maxY ?? 0) - r.maxY, width: r.width, height: r.height) }
-    private static func area(_ s: NSScreen) -> CGRect { flip(s.frame) }
-    private static func usable(_ s: NSScreen) -> CGRect { flip(s.visibleFrame) }
-    private static func screen(at p: CGPoint) -> NSScreen? { NSScreen.screens.first { area($0).contains(p) } ?? NSScreen.screens.first }
+    private static func flip(_ r: CGRect) -> CGRect { Display.flip(r, Display.all().first?.frame.maxY ?? 0) }
+    private static func area(_ s: Display) -> CGRect { s.area }
+    private static func usable(_ s: Display) -> CGRect { s.usable }
+    private static func screen(at p: CGPoint) -> Display? { Display.at(p, in: Display.all()) }
     /// Fully on screen, clear of the menu bar and Dock.
-    private func clamp(_ p: CGPoint) -> CGPoint {
-        guard let s = Self.screen(at: p) else { return p }
-        let a = Self.usable(s).insetBy(dx: 34, dy: 34)
-        return CGPoint(x: min(max(p.x, a.minX), a.maxX), y: min(max(p.y, a.minY), a.maxY))
+    private func clamp(_ p: CGPoint) -> CGPoint { Self.screen(at: p)?.inside(p, by: 34) ?? p }
+    /// The listening bar hangs under Fen, with the answer below it, or over Fen's head in the lower half of the screen.
+    var barUnder = false {
+        didSet { if barUnder != oldValue { arrange(); touch(); wake() } }
     }
+    static let headroom: CGFloat = 76, reach: CGFloat = 84 // Fen's own height, and from its middle to the bottom of the bar
+    private(set) var middle = bubbleSize.width / 2 // where Fen's middle is across the bubble's window
+    /// Where it stays. Near the bottom it moves up while there's a bar to hold.
+    private var perch: CGPoint {
+        guard barUnder, let s = Self.screen(at: spot) else { return spot }
+        return CGPoint(x: spot.x, y: min(spot.y, Self.usable(s).maxY - Self.reach))
+    }
+    @ObservationIgnored private(set) var bubbleOrigin = CGPoint.zero
+
     /// Keeps the windows with Fen.
     private func arrange() {
         body?.setFrame(Self.flip(CGRect(x: dot.x - Self.bodySize.width / 2, y: dot.y - Self.bodySize.height / 2, width: Self.bodySize.width, height: Self.bodySize.height)), display: false)
@@ -59,30 +68,52 @@ import SwiftUI
         if left != onLeft { onLeft = left }
         if down != low { low = down }
         let size = Self.bubbleSize
-        bubble?.setFrame(Self.flip(CGRect(x: left ? dot.x + 30 : dot.x - 30 - size.width, y: down ? dot.y + 32 - size.height : dot.y - 32, width: size.width, height: size.height)), display: false)
+        if barUnder {
+            bubbleOrigin = CGPoint(x: min(max(dot.x - size.width / 2, a.minX), a.maxX - size.width), y: down ? dot.y + Self.reach - size.height : dot.y + 24)
+            if abs(middle - (dot.x - bubbleOrigin.x)) > 0.5 { middle = dot.x - bubbleOrigin.x }
+        } else {
+            bubbleOrigin = CGPoint(x: left ? dot.x + 30 : dot.x - 30 - size.width, y: down ? dot.y + 32 - size.height : dot.y - 32)
+        }
+        bubble?.setFrame(Self.flip(CGRect(origin: bubbleOrigin, size: size)), display: false)
     }
     /// Displays came or went.
-    func recheck() { guard !helping else { return }; spot = clamp(spot); dot = spot; arrange() }
+    func recheck() {
+        spot = clamp(spot)
+        if helping {
+            // In the middle of something: stay with it if it's still on a display, or come back to one.
+            pointer = clamp(pointer); dot = clamp(dot)
+            cover(pointer)
+        } else {
+            dot = perch
+            if let b = marks.first(where: { !$0.box.isNull })?.box { cover(CGPoint(x: b.midX, y: b.midY)) }
+        }
+        arrange()
+    }
     /// Clicks pass straight through Fen while it works, so it can never be in its own way.
     func ghost(_ on: Bool) { ghosted = on; touch() }
     @ObservationIgnored private var ghosted = false
     @ObservationIgnored private var feeling: Task<Void, Never>?
     /// The bubble as drawn, within its window. Empty when there isn't one.
     @ObservationIgnored var bubbleBox = CGRect.zero { didSet { touch() } }
+    @ObservationIgnored var barBox = CGRect.zero { didSet { touch() } }
 
     /// Whether the mouse is on the bubble.
     var underMouse: Bool { bubble?.ignoresMouseEvents == false }
     /// Only what can be seen catches clicks. Both windows are mostly empty, and AppKit would let that
     /// emptiness block whatever is underneath, so they're solid only while the mouse is on Fen or its bubble.
     func touch() {
-        let m = Self.here(), size = Self.bubbleSize
-        let corner = CGPoint(x: onLeft ? dot.x + 30 : dot.x - 30 - size.width, y: low ? dot.y + 32 - size.height : dot.y - 32)
+        let m = user.at()
         let onDot = !ghosted && pen == nil && (carried || hypot(m.x - dot.x, m.y - dot.y) < 29)
-        let onBubble = !ghosted && !carried && bubbleBox.offsetBy(dx: corner.x, dy: corner.y).contains(m)
+        let onBubble = !ghosted && !carried && [bubbleBox, barBox].contains { $0.offsetBy(dx: bubbleOrigin.x, dy: bubbleOrigin.y).contains(m) }
         if body?.ignoresMouseEvents != !onDot { body?.ignoresMouseEvents = !onDot }
         if bubble?.ignoresMouseEvents != !onBubble { bubble?.ignoresMouseEvents = !onBubble }
+        // A note shows its X while the mouse is on it. Only the X itself ever takes a click: the rest of the layer lets everything through.
+        let on = helping || !marksShown ? nil : notes.first { drawn.contains($0.key) && $0.value.insetBy(dx: -10, dy: -10).contains(m) }?.key
+        if on != over { withAnimation(.easeOut(duration: 0.12)) { over = on } }
+        let onX = on.flatMap { notes[$0] }.map { Mark.cross($0).contains(m) } ?? false
+        if layer?.ignoresMouseEvents != !onX { layer?.ignoresMouseEvents = !onX }
         // Mouse events may stop arriving while it's over us, so keep an eye on it until it leaves.
-        if onDot || onBubble, feeling == nil {
+        if onDot || onBubble || on != nil, feeling == nil {
             feeling = Task { try? await Task.sleep(for: .milliseconds(60)); feeling = nil; touch() }
         }
     }
@@ -113,8 +144,27 @@ import SwiftUI
 
     private(set) var marks: [Mark] = []
     private(set) var marksShown = true      // hidden while their window is
+    private(set) var over: Int?             // the note the mouse is on
+    /// Where the words of each note are.
+    private var notes: [Int: CGRect] { marks.isEmpty ? [:] : Mark.layout(marks, on: screen).words }
+    /// The user has read this one.
+    func close(_ id: Int) {
+        guard marks.contains(where: { $0.id == id }) else { return }
+        closed.insert(id)
+        let left = marks.filter { !closed.contains($0.id) }
+        if left.isEmpty { return wipe() }
+        withAnimation(.easeOut(duration: 0.15)) { marks = left; over = nil }
+    }
+    @ObservationIgnored private var closed: Set<Int> = []
+    /// Moves out from under a note, if there's room to.
+    private func dodge() {
+        let taken = notes.values.map { $0.insetBy(dx: -36, dy: -36) }, start = spot
+        guard !carried, taken.contains(where: { $0.contains(start) }) else { return }
+        let tries = taken.flatMap { r in [CGPoint(x: start.x, y: r.maxY + 2), CGPoint(x: start.x, y: r.minY - 2), CGPoint(x: r.maxX + 2, y: start.y), CGPoint(x: r.minX - 2, y: start.y)] }
+        if let free = tries.filter({ p in clamp(p) == p && !taken.contains { $0.contains(p) } }).min(by: { hypot($0.x - start.x, $0.y - start.y) < hypot($1.x - start.x, $1.y - start.y) }) { spot = free }
+    }
     @ObservationIgnored private var following: Task<Void, Never>?
-    var screen: CGRect { Self.screen(at: origin).map(Self.area) ?? .zero }
+    var screen: CGRect { Self.screen(at: CGPoint(x: origin.x + 1, y: origin.y + 1)).map(Self.area) ?? .zero }
     static func screenArea(at p: CGPoint) -> CGRect { screen(at: p).map(area) ?? .zero }
 
     private(set) var drawn: Set<Int> = []   // the pieces Fen has got to
@@ -124,11 +174,13 @@ import SwiftUI
     /// Replaces what's drawn. `follow` says where it all is by now, or nil once the window has gone.
     func draw(_ new: [Mark], follow: @escaping () async -> (marks: [Mark], shown: Bool)?) {
         following?.cancel(); hand?.cancel()
+        closed = []
         func bring() { if let b = marks.first(where: { !$0.box.isNull })?.box { cover(CGPoint(x: b.midX, y: b.midY)) } }
         // What's only reworded or nudged changes where it is. Fen goes to the rest.
         let kept = new.filter { n in drawn.contains(n.id) && marks.contains { $0.id == n.id && $0.kind == n.kind && $0.points.count == n.points.count && hypot($0.box.midX - n.box.midX, $0.box.midY - n.box.midY) < 60 } }.map(\.id)
         withAnimation(.spring(duration: 0.35, bounce: 0.25)) { marks = new; marksShown = true; drawn = Set(kept) }
         bring()
+        dodge()
         let fresh = new.filter { !kept.contains($0.id) && !$0.box.isNull }
         if fresh.isEmpty || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { withAnimation(.easeOut(duration: 0.2)) { drawn = Set(new.map(\.id)) }; pen = nil } else { hand = Task { await visit(fresh) } }
         following = Task {
@@ -139,7 +191,8 @@ import SwiftUI
                 guard !Task.isCancelled else { return }
                 guard let now else { missed += 1; if missed > 8 { return wipe() }; continue } // a busy app may not answer for a moment
                 missed = 0
-                if now.marks != marks { marks = now.marks; if !helping, target == nil { bring() } }
+                let there = now.marks.filter { !closed.contains($0.id) }
+                if there != marks { marks = there; if !helping, target == nil { bring() } }
                 if now.shown != marksShown { withAnimation(.easeOut(duration: 0.15)) { marksShown = now.shown } }
             }
         }
@@ -180,45 +233,59 @@ import SwiftUI
         if box == nil, !helping { hideLayer() }
     }
 
-    /// Pull the mouse to a point. Throws if the user takes it back.
-    func pull(to end: CGPoint, box: CGRect?) async throws {
+    /// Fen's pointer goes to a point, as good as at once, with Fen hopping after it. The real mouse stays where the user has it.
+    /// The user's own hand comes first: while they use the mouse, this waits. Returns whether it had to.
+    func move(to end: CGPoint, paused: (Bool) -> Void) async throws -> Bool {
         cover(end)
-        let calm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if !helping {
-            help()
-            // On its way to take hold.
-            if !calm { try await Task.sleep(for: .milliseconds(Int(min(420, 180 + hypot(dot.x - mouse.x, dot.y - mouse.y) / 4)))) }
-        }
-        outline(box)
-        let start = Self.here(), dx = end.x - start.x, dy = end.y - start.y, far = hypot(dx, dy)
-        guard far > 4 else { return }
-        heading = CGVector(dx: dx / far, dy: dy / far)
-        withAnimation(.easeOut(duration: 0.15)) { pulling = true }
-        defer { withAnimation(.easeOut(duration: 0.2)) { pulling = false } }
-        // A gentle arc, like a hand would make.
-        let bow = min(far * 0.13, 70) * (dx < 0 ? 1 : -1)
-        let mid = CGPoint(x: start.x + dx / 2 - heading.dy * bow, y: start.y + dy / 2 + heading.dx * bow)
-        let time = calm ? 0.02 : min(0.95, 0.38 + far / 2400), began = Date.now
-        var sent = [start]
-        while true {
-            try Task.checkCancellation()
-            // Its own moves arrive a little late, so compare with the last few.
-            let now = Self.here()
-            if sent.suffix(8).allSatisfy({ hypot($0.x - now.x, $0.y - now.y) > 14 }) {
-                throw Screen.Problem(message: "The user took the mouse back. Stop here and say you’ve stopped.")
+        awaits(false)
+        if !helping { help() }
+        if showing == .away { pointer = dot; show(.here) } // it comes from Fen
+        var waited = false
+        let start = pointer, far = hypot(end.x - start.x, end.y - start.y)
+        let steps = far < 4 || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : Self.speed.steps(far)
+        for i in 1...steps {
+            let busy = Date.now
+            while inUse() {
+                if showing != .paused { show(.paused); waited = true; paused(true) }
+                guard Date.now.timeIntervalSince(busy) < patience else { throw Screen.Problem(message: "The user is using the mouse. Stop, and say you'll carry on when they're done.") }
+                try await Task.sleep(for: .milliseconds(50))
             }
-            let t = min(1, Date.now.timeIntervalSince(began) / time)
-            let e = t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
-            let p = CGPoint(x: (1 - e) * (1 - e) * start.x + 2 * (1 - e) * e * mid.x + e * e * end.x,
-                            y: (1 - e) * (1 - e) * start.y + 2 * (1 - e) * e * mid.y + e * e * end.y)
-            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
-            sent.append(p)
-            if t >= 1 { break }
+            if showing == .paused { show(.here); paused(false) }
+            try Run.check()
+            let k = Double(i) / Double(steps), e = 1 - (1 - k) * (1 - k)
+            pointer = CGPoint(x: start.x + (end.x - start.x) * e, y: start.y + (end.y - start.y) * e)
             try await Task.sleep(for: .milliseconds(8))
         }
-        try await Task.sleep(for: .milliseconds(calm ? 20 : 110))
+        return waited
     }
-    func tap() { taps += 1; Sound.click.play() }
+    private func show(_ s: Showing) { if s != showing { withAnimation(.easeOut(duration: 0.12)) { showing = s } } }
+    /// What comes next can't be seen, so the pointer would only mislead.
+    func hidePointer() { show(.away) }
+    /// Fen takes the real mouse for a moment, or gives it back.
+    func hold() { show(.holding) }
+    func release(at p: CGPoint) {
+        show(.here)
+        pointer = p
+        left = user.at()
+    }
+    @ObservationIgnored var user = Hand()
+    @ObservationIgnored var patience = 120.0    // seconds to wait for the user's hand
+    /// Where Fen last left the real mouse. Anywhere else, and the user has moved it since.
+    @ObservationIgnored private var left: CGPoint?
+    private func inUse() -> Bool {
+        if user.down() { return true }
+        let now = user.at()
+        if let left, hypot(now.x - left.x, now.y - left.y) < 4 { return false }
+        return user.rested() < 0.5
+    }
+    func awaits(_ on: Bool) { if on != awaiting { withAnimation(.easeOut(duration: 0.15)) { awaiting = on } } }
+    /// Something was really pressed. Only then does it show.
+    func tap() {
+        if showing != .away { tapped = pointer }
+        left = user.at() // some presses borrow the mouse and put it back
+        taps += 1
+        Sound.click.play()
+    }
 
     /// One key press: Fen sits by the text cursor and the letter pops out of it.
     func typed(_ piece: String, at box: CGRect) {
@@ -238,15 +305,25 @@ import SwiftUI
     }
 
     private func help() {
-        mouse = Self.here()
+        tapped = nil
         withAnimation(.spring(duration: 0.3, bounce: 0.3)) { helping = true }
         ghost(true)
         wake()
     }
-    /// Let go of the mouse and stay right here.
+    /// How fast the pointer goes. It changes nothing about what's done, only how easy it is to follow.
+    enum Speed: String, CaseIterable { case slow, normal, fast
+        func steps(_ far: CGFloat) -> Int { switch self { case .slow: min(70, 30 + Int(far / 30)); case .normal: min(8, 3 + Int(far / 250)); case .fast: 1 } }
+    }
+    static var speed: Speed {
+        get { UserDefaults.standard.string(forKey: "pointerSpeed").flatMap(Speed.init) ?? .normal }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "pointerSpeed") }
+    }
+    /// Put the pointer away and stay right here.
     func park() {
         stopTyping()
         ghost(false)
+        show(.away)
+        awaits(false)
         guard helping else { return }
         withAnimation(.easeOut(duration: 0.25)) { helping = false }
         spot = clamp(dot)
@@ -267,35 +344,23 @@ import SwiftUI
                 try? await Task.sleep(for: .milliseconds(8))
                 let now = Date.now, dt = min(0.03, now.timeIntervalSince(last))
                 last = now
-                var moved = CGVector.zero
-                if helping {
-                    let m = Self.here()
-                    moved = CGVector(dx: m.x - mouse.x, dy: m.y - mouse.y)
-                    if m != mouse { mouse = m }
-                }
-                let goal = !helping ? pen.map { CGPoint(x: $0.x + 26, y: $0.y + 34) } ?? spot : caret.map { CGPoint(x: $0.maxX + 28, y: $0.maxY + 24) }
-                    ?? (pulling ? CGPoint(x: mouse.x + heading.dx * 47, y: mouse.y + heading.dy * 47) : CGPoint(x: mouse.x + 34, y: mouse.y + 36))
-                var next: CGPoint
-                if pulling {
-                    // It's the one doing the pulling, so it moves with the mouse and works its way in front, never trailing.
-                    let ease = min(1, dt * 16)
-                    next = CGPoint(x: dot.x + moved.dx, y: dot.y + moved.dy)
-                    next = CGPoint(x: next.x + (goal.x - next.x) * ease, y: next.y + (goal.y - next.y) * ease)
-                    speed = CGVector(dx: (next.x - dot.x) / max(dt, 0.004), dy: (next.y - dot.y) / max(dt, 0.004))
-                } else {
-                    let k = carried ? 900.0 : 300.0, c = carried ? 48.0 : 24.0
-                    speed.dx += ((goal.x - dot.x) * k - speed.dx * c) * dt
-                    speed.dy += ((goal.y - dot.y) * k - speed.dy * c) * dt
-                    next = CGPoint(x: dot.x + speed.dx * dt, y: dot.y + speed.dy * dt)
-                }
+                if showing == .holding { let m = user.at(); if m != pointer { pointer = m } } // what the real mouse is doing, not what was planned
+                let goal = !helping ? pen.map { CGPoint(x: $0.x + 26, y: $0.y + 34) } ?? (carried ? spot : perch) : caret.map { CGPoint(x: $0.maxX + 28, y: $0.maxY + 24) }
+                    ?? CGPoint(x: pointer.x + 44, y: pointer.y + 46)
+                let k = carried ? 900.0 : 300.0, c = carried ? 48.0 : 24.0
+                speed.dx += ((goal.x - dot.x) * k - speed.dx * c) * dt
+                speed.dy += ((goal.y - dot.y) * k - speed.dy * c) * dt
+                let next = CGPoint(x: dot.x + speed.dx * dt, y: dot.y + speed.dy * dt)
                 if hypot(next.x - dot.x, next.y - dot.y) > 0.02 { dot = next; arrange() }
                 let tilt = max(-24, min(24, speed.dx * 0.03))
                 if abs(tilt - lean) > 0.2 { lean += (tilt - lean) * min(1, dt * 18) }
                 if !helping, !carried, pen == nil, hypot(goal.x - dot.x, goal.y - dot.y) < 0.6, hypot(speed.dx, speed.dy) < 6 {
-                    dot = spot; lean = 0; speed = .zero
+                    dot = goal; lean = 0; speed = .zero
                     arrange()
                     touch()
+                    #if !TESTS
                     UserDefaults.standard.set([Double(spot.x), Double(spot.y)], forKey: "spot")
+                    #endif
                     return
                 }
             }
@@ -311,9 +376,9 @@ struct DotBody: View {
 
     var body: some View {
         let side = g.strokes.isMultiple(of: 2) ? 7.0 : -7.0, press = g.caret == nil ? 0.0 : 1.0
-        let steady = g.pulling || g.caret != nil || g.carried || g.pen != nil
+        let steady = g.caret != nil || g.carried || g.pen != nil
         let waiting = me.waiting && !steady
-        Dot(size: 64, look: me.look, phase: steady || waiting ? .rest : me.phase, level: me.listening ? me.levels.last ?? 0 : 0, alive: !steady && !me.dark && !me.alone, gaze: me.gaze, asleep: me.dozing && !steady, effort: g.pulling || g.caret != nil || g.pen != nil, work: me.work, sad: me.upset, hobby: steady || me.alone ? nil : waiting ? .knit : me.hobby)
+        Dot(size: 64, look: me.look, phase: steady || waiting ? .rest : me.phase, level: me.listening ? me.levels.last ?? 0 : 0, alive: !steady && !me.dark && !me.alone, gaze: me.gaze, asleep: me.dozing && !steady, effort: g.caret != nil || g.pen != nil, work: me.work, sad: me.upset, hobby: steady || me.alone ? nil : waiting ? .knit : me.hobby)
             .rotationEffect(.degrees(g.lean), anchor: g.carried ? .top : .center)
             .scaleEffect(g.carried ? 1.12 : 1)
             .keyframeAnimator(initialValue: 1.0, trigger: g.taps) { v, s in v.scaleEffect(x: 2 - s, y: s, anchor: .bottom) } keyframes: { _ in
@@ -353,11 +418,12 @@ struct GuideLayer: View {
     private func at(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - g.origin.x, y: p.y - g.origin.y) }
 
     var body: some View {
-        let tint = me.look.color, m = at(g.mouse), d = at(g.dot)
+        let tint = me.look.color, d = at(g.dot)
         ZStack(alignment: .topLeading) {
             Color.clear
-            if g.marksShown { Marks(marks: g.marks, drawn: g.drawn, tint: tint, screen: g.screen) }
-            if let box = g.target {
+            if g.marksShown { Marks(marks: g.marks, drawn: g.drawn, tint: tint, screen: g.screen, over: g.over) { g.close($0) } }
+            Group {
+                if let box = g.target {
                 let r = min(12, box.height / 2 + 4)
                 RoundedRectangle(cornerRadius: r, style: .continuous).fill(tint.opacity(g.caret == nil ? 0.12 : 0.04))
                     .overlay(RoundedRectangle(cornerRadius: r, style: .continuous).strokeBorder(tint, lineWidth: 2.5))
@@ -366,24 +432,18 @@ struct GuideLayer: View {
                     .transition(.scale(scale: 1.25).combined(with: .opacity))
             }
             if g.helping {
-                // Holding on.
-                Path { $0.move(to: m); $0.addLine(to: d) }
-                    .stroke(tint, style: .init(lineWidth: 5, lineCap: .round)).opacity(g.pulling ? 1 : 0)
-                Circle().fill(tint.opacity(0.26)).overlay(Circle().strokeBorder(tint, lineWidth: 2.5))
-                    .frame(width: 46, height: 46)
-                    .keyframeAnimator(initialValue: 1.0, trigger: g.taps) { v, s in v.scaleEffect(s) } keyframes: { _ in
-                        CubicKeyframe(0.62, duration: 0.09); SpringKeyframe(1, duration: 0.35, spring: .bouncy)
-                    }
-                    .opacity(g.caret == nil ? 1 : 0.25).position(m).transition(.scale.combined(with: .opacity))
-                if g.taps > 0 { Ripple(tint: tint).id(g.taps).position(m) }
+                if let p = g.tapped { Ripple(tint: tint).id(g.taps).position(at(p)) }
+                if g.caret == nil { PointerMark(at: at(g.pointer), showing: g.showing, tint: tint, area: g.screen.size, taps: g.taps, awaiting: g.awaiting) }
                 if let c = g.caret {
                     Capsule().fill(tint).frame(width: 3, height: c.height + 4).shadow(color: tint.opacity(0.7), radius: 5)
                         .position(at(CGPoint(x: c.midX + 1, y: c.midY))).transition(.opacity)
                 }
                 ForEach(g.keys) { Letter(text: $0.text, color: tint).position(d) }
             }
+            }
+            .allowsHitTesting(false).accessibilityHidden(true)
         }
-        .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+        .ignoresSafeArea()
     }
 }
 
@@ -402,7 +462,7 @@ private struct Ripple: View {
     var tint: Color
     @State private var gone = false
     var body: some View {
-        Circle().stroke(tint, lineWidth: gone ? 1 : 5).frame(width: 46, height: 46).scaleEffect(gone ? 2.4 : 0.7).opacity(gone ? 0 : 0.9)
-            .onAppear { withAnimation(.easeOut(duration: 0.55)) { gone = true } }
+        Circle().stroke(tint, lineWidth: gone ? 1 : 3).frame(width: 26, height: 26).scaleEffect(gone ? 1.8 : 0.5).opacity(gone ? 0 : 0.9)
+            .onAppear { withAnimation(.easeOut(duration: 0.35)) { gone = true } }
     }
 }

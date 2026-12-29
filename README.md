@@ -94,15 +94,23 @@ The first build makes a signing certificate that only your Mac uses, so macOS re
 | To | Do this |
 |---|---|
 | Start or stop talking | <kbd>Control</kbd> <kbd>Space</kbd>, or click Fen |
+| Keep talking through pauses | Turn on **Keep listening** in Fen’s menu. Say “stop listening” or click Stop to end the session. |
 | Clear Fen's drawings | Say "clear the screen", or point at Fen and click **Clear drawings** |
 | Use other keys to talk | Click **⌃ Space to talk** at the bottom of Fen's menu |
 | Type instead | Click Fen in the menu bar |
-| Stop what it's doing | <kbd>Esc</kbd> twice |
+| Stop what it's doing | <kbd>Esc</kbd> twice, or type or say “stop” |
+| Correct it while it works | Type in Fen's menu, or say “no, …” or “wait, …”. What's already done stays done |
+| Use your mouse while it works | Just move it. Fen waits, and carries on when you stop |
 | Move it | Drag it |
+| Close one note | Point at it, then click its × |
+| Hear answers | Menu bar, then **Access**, then **Speak answers**. It stops when you talk, type or press Stop |
+| Make its pointer slower or faster | Menu bar, then **Appearance** |
 | Turn sounds off | Menu bar, then **Sounds** |
 | Hide it from the screen | Menu bar, then **Keep on screen** |
 | See the welcome guide again | Menu bar, then **Access** |
 | Change its look or name | Menu bar, then **Appearance** |
+
+**Keep listening** keeps the microphone on until you stop, quit Fen, or your Mac locks or sleeps. It transcribes speech on your Mac. Orders, questions and anything with Fen's name in it count as requests, and so does one short follow-up right after an answer. The rest is shown for six seconds, with a button in case it was meant for Fen, and is sent nowhere. Fen judges the words, not the voice, so someone else's “open the door” can still count. **Only when I say “Fen”** under **Access** is stricter. In languages other than English, everything counts unless that is on. The listening bar sits under Fen, and written replies show with it. Click × to dismiss a reply and keep listening.
 
 If Fen can't hear you, turn on Dictation in System Settings › Keyboard. It needs your Mac's own speech recognition.
 
@@ -110,9 +118,10 @@ If Fen can't hear you, turn on Dictation in System Settings › Keyboard. It nee
 
 - Fen has no server. Speech is turned into text on your Mac.
 - What you say, and what Fen reads to do the job, goes to the model you picked. With Ollama, it stays on your Mac.
-- Normally Fen reads a window only when a job needs it. If you turn on **Send the window with each request** under **Access**, it's quicker, but your model gets the words in the window in front of you with every request. It's off until you turn it on.
+- Normally Fen reads a window only when a job needs it. While a job is on, it keeps reading the words in that app's front window between steps, for up to 30 seconds after each. It stops when the job ends, and at once if you hide the app or take away its access. If you go to another app, it knows only that you did. If you turn on **Send the window with each request** under **Access**, it's quicker, but your model gets the words in the window in front of you with every request. It's off until you turn it on.
 - API keys are kept in your Mac's keychain.
 - Pictures are off until you turn them on under **Access**. When Fen looks at a window, a camera view included, that picture goes to the model you chose. From version 0.9.5, Fen deletes the copies Claude Code keeps on your Mac after each request.
+- **Notice changes in pictures**, under **Access**, is off until you turn it on. While a job is on, Fen then compares small grey copies of the window, on your Mac, and drops them at once. Your model is told that something changed, but isn't sent the copies.
 - About once a day, Fen asks GitHub for its newest version number. Nothing about you is sent, and it never installs anything by itself. Turn it off under **Access**.
 - Password fields and password managers are never read. You can hide other apps under **Access**.
 - Fen is early software that controls your computer, and models make mistakes. Read what it asks before you press Allow. The word list that decides when to ask is English; in other languages it also relies on the model's own warning.
@@ -122,7 +131,11 @@ If Fen can't hear you, turn on Dictation in System Settings › Keyboard. It nee
 ```
 Sources/     the app, in Swift, with no other packages
 Resources/   the app icon and the DMG's background
-scripts/     signing, and release.sh, which makes Fen.dmg
+scripts/     signing, test.sh, live-test.sh, preview.sh, and release.sh, which makes Fen.dmg
+Tests/       checks that run against pretend windows
+Live/        checks with real clicks and keys, on a window made for it
+Fixture/     that window
+Preview/     a window that shows Fen's pointer and words on made-up mail
 docs/        the website
 video/       the film's storyboard and source
 build.sh     builds, signs and checks Fen.app
@@ -132,7 +145,14 @@ build.sh     builds, signs and checks Fen.app
 |---|---|
 | `Fen.swift` | The app, voice, safety rules, Claude, and the character's behavior |
 | `Screen.swift` | Reads windows, clicks and types |
-| `Guide.swift` | Moves the character and your mouse |
+| `Run.swift` | Ends old work for good when you stop or correct it |
+| `Watcher.swift` | Keeps an eye on the window between steps |
+| `Targets.swift` | Notices when more than one thing fits, so Fen asks |
+| `Guide.swift`, `Pointer.swift` | Move the character and draw its pointer |
+| `Displays.swift` | Places on one or more displays |
+| `Words.swift` | Shows answers while the model writes them |
+| `Speech.swift` | Speaks answers, and judges whether something was said to Fen |
+| `Draw.swift` | Labels, arrows and cards on your screen |
 | `Models.swift`, `ChatGPT.swift` | The other models |
 | `Menu.swift`, `Welcome.swift` | The menu bar panel and the welcome guide |
 | `Characters.swift` | Draws the nine characters |
@@ -142,6 +162,8 @@ build.sh     builds, signs and checks Fen.app
 Some inner names still say "Dot", the app's first name. macOS ties permissions and settings to them.
 
 To make the film again, run `video/source/make.sh` (needs Python with numpy).
+
+What it can't do yet, and how it compares, is in the [roadmap](ROADMAP.md).
 
 ## Remove it
 

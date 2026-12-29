@@ -70,15 +70,23 @@ struct Creature: View, Animatable {
         while weight > 24_000_000, order.count > 1 { let old = order.removeFirst(); kept[old] = nil; weight -= old.pixels * old.pixels * 4 }
         return image
     }
+    // Draws finish and copy their pixels before the next pose uses this texture.
+    private var target: MTLTexture?
+    private func renderTarget(_ n: Int) -> MTLTexture? {
+        if let target, target.width == n { return target }
+        let t = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: n, height: n, mipmapped: false)
+        t.usage = .shaderWrite
+        t.storageMode = .shared
+        target = device.makeTexture(descriptor: t)
+        return target
+    }
+
     private func draw(_ p: Pose) -> CGImage? {
         let n = p.pixels, c = p.character.paint, v = p.values.map(Float.init)
         let gx = v[2] / 16, gy = v[3] / 14
         var u = Input(main: c.main, second: c.second, tip: c.tip, glow: c.glow, kind: p.character.kind, size: Int32(n), samples: n < 90 ? 3 : 2,
                       yaw: -0.10 - gx * 0.40, pitch: -gy * 0.24, open: v[0] / 14, joy: v[1] / 10, asleep: v[4] / 8, brow: v[5] / 8, sway: v[6] / 8, gazeX: gx, gazeY: gy)
-        let t = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: n, height: n, mipmapped: false)
-        t.usage = .shaderWrite
-        t.storageMode = .shared
-        guard let texture = device.makeTexture(descriptor: t), let commands = queue.makeCommandBuffer(), let e = commands.makeComputeCommandEncoder() else { return nil }
+        guard let texture = renderTarget(n), let commands = queue.makeCommandBuffer(), let e = commands.makeComputeCommandEncoder() else { return nil }
         e.setComputePipelineState(pipeline)
         e.setTexture(texture, index: 0)
         e.setBytes(&u, length: MemoryLayout<Input>.stride, index: 0)

@@ -14,7 +14,7 @@ struct Mark: Identifiable, Equatable {
     static let colors: [String: Color] = ["red": Color(0xF0574A), "green": Color(0x3FB871), "blue": Color(0x4C93F0), "yellow": Color(0xF2C230)]
     func moved(_ dx: CGFloat, _ dy: CGFloat) -> Mark { var m = self; m.box = box.offsetBy(dx: dx, dy: dy); m.points = points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }; return m }
 
-    static let font = NSFont.systemFont(ofSize: 14, weight: .semibold), widest: CGFloat = 260
+    static let font = NSFont.systemFont(ofSize: 14.5), widest: CGFloat = 260
     private static func size(_ s: String, _ width: CGFloat = widest) -> CGSize {
         let r = (s as NSString).boundingRect(with: CGSize(width: width, height: 400), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
         return CGSize(width: ceil(r.width) + 1, height: ceil(r.height))
@@ -59,6 +59,7 @@ struct Mark: Identifiable, Equatable {
             if m.kind == .card { tries = [at(b.minX, b.minY)] }
             else if m.kind == .arrow, let p = m.points.first { tries = [at(p.x - r.width / 2, p.y + 6), at(p.x - r.width / 2, p.y - r.height - 6), at(p.x + 8, p.y - r.height / 2), at(p.x - r.width - 8, p.y - r.height / 2)] }
             else if b.width < 1, b.height < 1 { tries = [at(b.midX - r.width / 2, b.midY - r.height / 2), above, below, right, left] } // a point: right there
+            else if m.kind == .words { tries = [right, left, below, above] } // beside it, clear of what's above and below
             else { tries = m.kind == .circle ? [right, left, above, below] : [above, below, right, left] } // a ring is mostly round something written, with more of it above
             out[m.id] = tries.first { t in free(t) && (b.width < 1 || !t.intersects(b)) && !others.contains { $0.intersects(t) } } ?? tries.first(where: free) ?? tries[0]
         }
@@ -70,6 +71,8 @@ struct Mark: Identifiable, Equatable {
         return CGRect(x: beside ? window.maxX + 14 : window.maxX - size.width - 18, y: window.minY + 54, width: size.width, height: size.height)
     }
 
+    /// The X of a note: on its top left corner.
+    static func cross(_ words: CGRect) -> CGRect { CGRect(x: words.minX - 9, y: words.minY - 9, width: 20, height: 20) }
     /// How long its lines take to draw.
     var time: Double {
         if points.count > 1 { return min(1.6, 0.35 + Self.length(points) / 700) }
@@ -124,16 +127,22 @@ struct Mark: Identifiable, Equatable {
 /// Everything drawn, on the see-through layer that covers the screen.
 struct Marks: View {
     let marks: [Mark], drawn: Set<Int>, tint: Color, screen: CGRect
+    var over: Int? = nil, close: (Int) -> Void = { _ in }
     private func at(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - screen.minX, y: p.y - screen.minY) }
 
     var body: some View {
         let (words, tails) = Mark.layout(marks, on: screen)
         // Every line first, so none of them crosses the words.
         ForEach(marks) { m in
-            if !m.box.isNull, drawn.contains(m.id) { Sketch(mark: m.moved(-screen.minX, -screen.minY), from: at(tails[m.id] ?? .zero), tint: m.color ?? tint) }
+            if !m.box.isNull, drawn.contains(m.id) { Sketch(mark: m.moved(-screen.minX, -screen.minY), from: at(tails[m.id] ?? .zero), tint: m.color ?? tint).allowsHitTesting(false).accessibilityHidden(true) }
         }
         ForEach(marks) { m in
-            if drawn.contains(m.id), let w = words[m.id] { Words(mark: m, tint: tint).frame(width: w.width, height: w.height).position(at(CGPoint(x: w.midX, y: w.midY))).transition(.scale(scale: 0.7).combined(with: .opacity)) }
+            if drawn.contains(m.id), let w = words[m.id] { Words(mark: m, tint: tint).frame(width: w.width, height: w.height).position(at(CGPoint(x: w.midX, y: w.midY))).transition(.scale(scale: 0.7).combined(with: .opacity)).allowsHitTesting(false) }
+        }
+        if let over, let w = words[over], drawn.contains(over) {
+            let x = Mark.cross(w)
+            Button { close(over) } label: { Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.white).frame(width: x.width, height: x.height).background(Color(0x141416), in: .circle).overlay(Circle().strokeBorder(.white.opacity(0.5), lineWidth: 1)).contentShape(.circle) }
+                .buttonStyle(.plain).accessibilityLabel("Close this note").position(at(CGPoint(x: x.midX, y: x.midY))).transition(.opacity)
         }
     }
 }
@@ -181,21 +190,25 @@ private struct Sketch: View {
 private struct Words: View {
     let mark: Mark, tint: Color
     var body: some View {
-        Group {
+        // Colored words need the dark to be read.
+        let dark = Written.dark || mark.kind == .words && mark.color != nil, ink = dark ? Color.white : Written.ink
+        if mark.kind != .card, mark.kind != .words || mark.color == nil {
+            Written(text: mark.text, pen: tint, size: 14.5, room: CGSize(width: 11, height: 6), corner: 13).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else { Group {
             if mark.kind == .card {
                 VStack(alignment: .leading, spacing: 7) {
-                    if !mark.text.isEmpty { Text(mark.text).foregroundStyle(.white.opacity(0.62)).padding(.bottom, 2) }
+                    if !mark.text.isEmpty { Text(mark.text).foregroundStyle(ink.opacity(0.62)).padding(.bottom, 2) }
                     ForEach(Array(mark.rows.enumerated()), id: \.offset) { _, l in
                         HStack(alignment: .firstTextBaseline, spacing: 7) {
-                            if let done = l.done { Image(systemName: done ? "checkmark.circle.fill" : "circle").font(.system(size: 13, weight: .semibold)).foregroundStyle(done ? tint : .white.opacity(0.4)).frame(width: 15) }
-                            Text(l.text).foregroundStyle(.white.opacity(l.done == true ? 0.55 : 1)).fixedSize(horizontal: false, vertical: true)
+                            if let done = l.done { Image(systemName: done ? "checkmark.circle.fill" : "circle").font(.system(size: 13, weight: .semibold)).foregroundStyle(done ? tint : ink.opacity(0.4)).frame(width: 15) }
+                            Text(l.text).foregroundStyle(ink.opacity(l.done == true ? 0.55 : 1)).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
                 .padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else { Text(mark.text).multilineTextAlignment(.center).contentTransition(.numericText()).frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
-        .font(Font(Mark.font as CTFont)).foregroundStyle(mark.kind == .words ? mark.color ?? .white : .white)
-        .background(Color(0x141416).opacity(0.93), in: .rect(cornerRadius: mark.kind == .card ? 16 : 10, style: .continuous))
+        .font(Font(Mark.font as CTFont)).foregroundStyle(mark.kind == .words ? mark.color ?? ink : ink)
+        .background { Written.card(mark.kind == .card ? 16 : 13, dark: dark) } }
     }
 }

@@ -8,6 +8,16 @@ import AppKit
     static var openPage: (URL) -> Void = { NSWorkspace.shared.open($0) }
     static var path: String? { testPath ?? Shell.find("codex", also: ["/Applications/Codex.app/Contents/Resources/codex"]) }
 
+    private var startup: Task<Void, Error>?
+    private var stopping: Task<Void, Never>?
+    private var turns = 0
+    private var active: (thread: String, turn: String)?
+    /// Asks Codex to stop the turn that's going, if there is one. Once, whoever asks first.
+    private func interrupt() {
+        guard let a = active else { return }
+        active = nil
+        stopping = Task { _ = try? await ask("turn/interrupt", ["threadId": a.thread, "turnId": a.turn], seconds: 5) }
+    }
     private var process: Process?
     private var input: FileHandle?
     private var number = 0
@@ -21,17 +31,39 @@ import AppKit
     private static func broken(_ m: String) -> Claude.Failure { .init(message: m) }
 
     private func start() async throws {
-        if process?.isRunning == true { return }
+        warm()
+        try await startup?.value
+        try Task.checkCancellation()
+    }
+
+    /// Prepare the local server during speech or typing. Only a request opens a conversation.
+    func warm() {
+        guard startup == nil, process?.isRunning != true else { return }
         stop()
+        startup = Task {
+            do {
+                try await launch()
+                startup = nil
+            } catch {
+                if !Task.isCancelled { stop() }
+                throw error
+            }
+        }
+    }
+
+    private func launch() async throws {
+        try Task.checkCancellation()
         guard let path = Self.path else { throw Self.broken("Codex isn’t installed. Open Model in my menu to set it up") }
         // Read in full: a list cut short would look like an old version, or hide something that should be off.
         // Everything Codex could do on its own is turned off first. If that can't be done, it doesn't run.
         let listed = await Shell.run(path, ["features", "list"], seconds: 20, errors: false, most: 1_000_000)
+        try Task.checkCancellation()
         let has = Set(listed.output.split(separator: "\n").compactMap { $0.split(separator: " ").first.map(String.init) })
         guard listed.code == 0, has.contains("shell_tool") else { throw Self.broken("This version of Codex is too old. Update it and try again") }
         let off = ["shell_tool", "unified_exec", "apps", "plugins", "browser_use", "browser_use_external", "computer_use", "in_app_browser", "image_generation", "view_image", "multi_agent",
                    "multi_agent_v2", "memories", "hooks", "goals", "sleep_tool", "tool_suggest", "skill_mcp_dependency_install", "request_permissions_tool"].filter(has.contains).flatMap { ["--disable", $0] }
         let servers = await Shell.run(path, off + ["mcp", "list", "--json"], seconds: 20, errors: false, most: 1_000_000)
+        try Task.checkCancellation()
         guard servers.code == 0, let list = try? JSONSerialization.jsonObject(with: Data(servers.output.utf8)) as? [[String: Any]] else { throw Self.broken("I couldn’t check Codex’s settings, so I didn’t start it") }
         let names = list.map { $0["name"] as? String ?? "" }
         guard names.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") } }) else { throw Self.broken("Codex has a tool server I can’t switch off") }
@@ -55,12 +87,15 @@ import AppKit
             if let self, self.process === p { self.stop() }
         }
         _ = try await ask("initialize", ["clientInfo": ["name": "dot_mac", "title": "Fen", "version": "0.1"], "capabilities": ["experimentalApi": true]])
+        try Task.checkCancellation()
         try send(["method": "initialized"])
     }
     func stop() {
+        startup?.cancel()
+        startup = nil
         let gone = Self.broken("ChatGPT stopped unexpectedly. Try again")
         if process?.isRunning == true { process?.terminate() }
-        process = nil; input = nil; thread = nil
+        process = nil; input = nil; thread = nil; active = nil
         waiting.values.forEach { $0.resume(throwing: gone) }
         waiting = [:]
         events?.finish(); events = nil
@@ -171,31 +206,47 @@ import AppKit
             thread = (id, agent.model)
         }
         guard let id = thread?.id else { throw Self.broken("ChatGPT didn’t start a conversation") }
+        // A turn that was stopped has to be over first: one conversation takes one turn at a time.
+        interrupt()
+        await stopping?.value
+        try Run.check()
         let (stream, feed) = AsyncStream<[String: Any]>.makeStream()
+        turns += 1
+        let mine = turns
         events = feed
-        defer { events = nil }
+        defer { if turns == mine { events = nil } } // unless a newer one listens by now
         let message = await agent.hands.message(text)
+        try Task.checkCancellation()
         let turn = (try await ask("turn/start", ["threadId": id, "input": [["type": "text", "text": message, "text_elements": [Any]()] as [String: Any]]].merging(agent.effort.map { ["effort": $0] } ?? [:]) { $1 })["turn"] as? [String: Any])?["id"] as? String ?? ""
         var finished = false
-        defer { if !finished { Task { _ = try? await ask("turn/interrupt", ["threadId": id, "turnId": turn], seconds: 5) } } }
+        active = (id, turn)
+        defer { if active?.turn == turn { if finished { active = nil } else { interrupt() } } }
 
-        var said = "", seen: Set<String> = []
+        var said = "", seen: Set<String> = [], aside: Set<String> = [], speaking = ""
+        agent.words?.drop()
         for await m in stream {
-            try Task.checkCancellation()
+            try Run.check()
             let p = m["params"] as? [String: Any] ?? [:]
             if let from = p["threadId"] as? String, from != id { refuse(m); continue }
             // A step still arriving from a turn that was stopped.
             if let t = p["turnId"] as? String, !turn.isEmpty, t != turn { refuse(m); continue }
             switch m["method"] as? String ?? "" {
+            case "item/agentMessage/delta":
+                // Each message on its own, and not what it mutters on the way.
+                guard let id = p["itemId"] as? String, !aside.contains(id), let more = p["delta"] as? String else { continue }
+                if id != speaking { agent.words?.drop(); speaking = id }
+                agent.words?.add(more)
             case "item/tool/call":
+                agent.words?.drop()
                 guard let call = p["callId"] as? String, let tool = p["tool"] as? String, Agent.tools.contains(where: { $0.name == tool }) else { refuse(m); throw Self.broken("ChatGPT tried a tool I don’t allow, so I stopped") }
                 // The same call can be delivered twice; it runs once.
                 let fresh = seen.insert(call).inserted
                 let out: (text: String, pictures: [String]) = fresh ? await agent.use(tool, p["arguments"] as? [String: Any] ?? [:]) : ("Already done.", [])
-                try Task.checkCancellation()
+                try Run.check()
                 try send(["id": m["id"] ?? 0, "result": ["success": true, "contentItems": [["type": "inputText", "text": out.text]] + out.pictures.map { ["type": "inputImage", "imageUrl": "data:image/jpeg;base64," + $0] }] as [String: Any]])
             case "item/started":
-                let kind = (p["item"] as? [String: Any])?["type"] as? String ?? ""
+                let item = p["item"] as? [String: Any], kind = item?["type"] as? String ?? ""
+                if item?["phase"] as? String == "commentary", let id = item?["id"] as? String { aside.insert(id) }
                 guard Self.expected.contains(kind) else { throw Self.broken("ChatGPT tried something I don’t allow, so I stopped") }
             case "item/completed":
                 if let item = p["item"] as? [String: Any], item["type"] as? String == "agentMessage", item["phase"] as? String != "commentary", let t = item["text"] as? String { said = t }

@@ -138,6 +138,7 @@ enum Vault {
     /// Asks Claude Code what it can use. That sends nothing to a model.
     private func loadClaude() async {
         guard let path = Claude.path else { return }
+        await Claude.ask(path)
         let ask = #"{"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}"# + "\n"
         let r = await Shell.run(path, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--setting-sources", "", "--strict-mcp-config", "--tools", ""], seconds: 20, errors: false, input: ask, most: 1_000_000)
         let found = Self.claudeModels(r.output)
@@ -269,14 +270,41 @@ enum API {
         r.httpBody = try JSONSerialization.data(withJSONObject: body)
         return try await send(r, key: key, name: name)
     }
+    /// The same, but told about the words as they come. A service that answers in one go anyway is read in one go.
+    static func stream(_ url: String, _ body: [String: Any], key: String?, name: String, _ kind: Pieces.Kind, _ on: @MainActor (Pieces.News) -> Void) async throws -> [String: Any] {
+        var r = URLRequest(url: URL(string: url)!)
+        r.httpMethod = "POST"
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        if let key { r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+        r.httpBody = try JSONSerialization.data(withJSONObject: body.merging(["stream": true]) { $1 })
+        let bytes: URLSession.AsyncBytes, response: URLResponse
+        do { (bytes, response) = try await session.bytes(for: r) } catch is CancellationError { throw CancellationError() } catch { try Task.checkCancellation(); throw unreachable(r, name) }
+        let http = response as? HTTPURLResponse
+        guard (200..<300).contains(http?.statusCode ?? 0), http?.value(forHTTPHeaderField: "Content-Type")?.contains("event-stream") == true else {
+            var data = Data()
+            for try await b in bytes { data.append(b); if data.count > 20_000_000 { break } }
+            // Some accounts may use a model but not stream it. Nothing was answered yet, so asking again in one go is safe.
+            if http?.statusCode == 400, String(decoding: data, as: UTF8.self).lowercased().contains("stream") { return try await post(url, body, key: key, name: name) }
+            return try read(data, response, key: key, name: name)
+        }
+        var pieces = Pieces(kind)
+        do { for try await line in bytes.lines { try Run.check(); if let n = try pieces.take(line) { await on(n) } } } catch let e as Claude.Failure { throw e } catch { try Run.check(); throw Claude.Failure(message: "The connection to \(name) broke off. Try again") }
+        guard let whole = pieces.result else { throw Claude.Failure(message: "\(name) broke off halfway. Try again") }
+        return whole
+    }
+    private static func unreachable(_ r: URLRequest, _ name: String) -> Claude.Failure { Claude.Failure(message: r.url?.host() == "127.0.0.1" ? "\(name) isn’t running" : "Couldn’t reach \(name). Check your connection") }
     private static func send(_ request: URLRequest, key: String?, name: String) async throws -> [String: Any] {
         var r = request
         if let key { r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
         let data: Data, response: URLResponse
         do { (data, response) = try await session.data(for: r) } catch is CancellationError { throw CancellationError() } catch {
             try Task.checkCancellation()
-            throw Claude.Failure(message: r.url?.host() == "127.0.0.1" ? "\(name) isn’t running" : "Couldn’t reach \(name). Check your connection")
+            throw unreachable(r, name)
         }
+        return try read(data, response, key: key, name: name)
+    }
+    private static func read(_ data: Data, _ response: URLResponse, key: String?, name: String) throws -> [String: Any] {
         let raw = try? JSONSerialization.jsonObject(with: data)
         // Gemini wraps some errors in a list.
         let json = raw as? [String: Any] ?? (raw as? [[String: Any]])?.first
@@ -310,6 +338,7 @@ enum API {
     let onStep: (String) -> Void
     let approve: (_ title: String, _ detail: String) async -> Bool
     let hands: Hands
+    var words: Saying? = nil                 // told what the model says while it says it
     var base: String? = nil // for tests
     var key: String? = nil
 
@@ -337,8 +366,17 @@ enum API {
         var items = memory.items + [user(await hands.message(text))]
         for _ in 0..<40 {
             try Task.checkCancellation()
+            // Discard stale screen data once. Later turns would strip it again on every step.
+            items = Self.slim(items)
             let json: [String: Any]
-            do { json = try await API.post((base ?? provider.base) + (responses ? "/responses" : "/chat/completions"), body(Self.slim(items)), key: key, name: provider.name) } catch let e as Claude.Failure where effort != nil && ["reasoning", "effort", "thinking"].contains(where: e.message.lowercased().contains) {
+            let url = (base ?? provider.base) + (responses ? "/responses" : "/chat/completions")
+            words?.drop()
+            do {
+                // Gemini signs its tool calls, and a signature that came in pieces isn't worth the risk: it answers in one go.
+                json = if let words, provider != .gemini {
+                    try await API.stream(url, body(items), key: key, name: provider.name, responses ? .responses : .chat) { switch $0 { case .words(let w): words.add(w); case .tool: words.drop() } }
+                } else { try await API.post(url, body(items), key: key, name: provider.name) }
+            } catch let e as Claude.Failure where effort != nil && ["reasoning", "effort", "thinking"].contains(where: e.message.lowercased().contains) {
                 throw Claude.Failure(message: "This model can’t use that effort level. Set Effort to Automatic in my menu, under Model")
             }
             let (new, calls, said) = try parse(json)
@@ -409,7 +447,9 @@ enum API {
             if i != lastPicture, item["role"] as? String == "user", item["content"] is [[String: Any]] { item["content"] = "(an older picture, removed)" }
             guard i < items.count - 8 else { return item }
             for k in ["content", "output"] where item["role"] as? String == "tool" || item["type"] as? String == "function_call_output" {
-                if let s = item[k] as? String, s.count > 700 { item[k] = s.prefix(700) + "… (shortened)" }
+                if let s = item[k] as? String, let end = s.index(s.startIndex, offsetBy: 700, limitedBy: s.endIndex), end < s.endIndex {
+                    item[k] = s[..<end] + "… (shortened)"
+                }
             }
             return item
         }
@@ -436,8 +476,10 @@ enum API {
         case .ask: guard await approve(title, Claude.detail(input)) else { return ("The user said no. Stop, and don't try another way.", []) }
         case .allow: break
         }
-        guard !Task.isCancelled else { return ("Stopped.", []) }
+        guard Run.live else { return ("Stopped.", []) }
         onStep(title)
+        if kind != "Read" { Run.now?.starts("“\(Hands.clean(title).prefix(80))”") }
+        defer { if Run.live { Run.now?.done() } } // stopped halfway, nobody can say how far it got
         do {
             switch kind {
             case "Bash":

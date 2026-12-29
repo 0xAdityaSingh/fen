@@ -11,6 +11,10 @@ struct MenuPanel: View {
     @State private var open = false     // Fen holds still while the panel is closed
     @State private var canUse = AXIsProcessTrusted()
     @State private var canPicture = CGPreflightScreenCaptureAccess()
+    @AppStorage("watchesPictures") private var watchesPictures = false
+    @AppStorage("onlyByName") private var onlyByName = false
+    @AppStorage("speaks") private var speaks = false
+    @AppStorage("pointerSpeed") private var pointerSpeed = "normal"
     @AppStorage("sendsWindow") private var sendsWindow = false
     @State private var atLogin = SMAppService.mainApp.status == .enabled
     @FocusState private var asking: Bool
@@ -18,7 +22,7 @@ struct MenuPanel: View {
 
     /// Every page is the same size. The menu's window doesn't follow its content, so a taller page would push
     /// its own header, and the way back, out of sight. Long pages scroll under a header that stays.
-    static let size = CGSize(width: 320, height: 444)
+    static let size = CGSize(width: 320, height: 488)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -63,12 +67,18 @@ struct MenuPanel: View {
         .padding(.horizontal, 2)
         Spacer(minLength: 0)
         HStack(spacing: 8) {
-            TextField("Ask \(me.look.displayName) anything", text: $draft).textFieldStyle(.plain).font(.system(size: 13)).focused($asking).onSubmit(send)
+            TextField(me.phase == .question ? "Type your answer" : me.busy ? "Correct it, or type stop" : "Ask \(me.look.displayName) anything", text: $draft).textFieldStyle(.plain).font(.system(size: 13)).focused($asking).onSubmit(send)
             Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 17)).foregroundStyle(draft.isEmpty ? .tertiary : .primary) }
                 .buttonStyle(.plain).disabled(draft.isEmpty).accessibilityLabel("Send")
         }
         .padding(.leading, 11).padding(.trailing, 7).frame(height: 34).modifier(Field())
         .onAppear { asking = true }
+        .onChange(of: draft.isEmpty) { _, empty in
+            if !empty { me.warmUp() }
+        }
+        .onDisappear {
+            if !me.listening, !me.busy { Claude.cool() }
+        }
         Spacer(minLength: 0)
         Card {
             Row("Model", icon: "cpu", value: me.brains.summary, attention: !me.brains.connected.contains(me.brains.provider)) { go(.models) }
@@ -79,6 +89,9 @@ struct MenuPanel: View {
         }
         Spacer(minLength: 0)
         Card {
+            Switch("Keep listening", icon: "waveform", isOn: .init(get: { me.handsFree }, set: { me.setHandsFree($0) }))
+                .help("Listen until you stop, quit \(me.look.displayName), or your Mac locks. What doesn’t sound meant for it is sent nowhere.")
+            Line()
             Switch("Keep on screen", icon: "macwindow.on.rectangle", isOn: $me.shown)
             Line()
             Switch("Sounds", icon: "speaker.wave.2", isOn: $me.sounds)
@@ -109,7 +122,7 @@ struct MenuPanel: View {
     }
     private var status: String {
         switch me.phase {
-        case .listening: "Listening"
+        case .listening: me.handsFree ? "Listening continuously" : "Listening"
         case .working: "Working"
         case .ask: "Waiting for your OK"
         case .question: "Has a question for you"
@@ -120,7 +133,7 @@ struct MenuPanel: View {
         let t = draft.trimmingCharacters(in: .whitespaces)
         guard !t.isEmpty else { return }
         draft = ""
-        me.ask(t)
+        me.typed(t)
         dismiss()
     }
     private func sub(_ title: String, back: Page, @ViewBuilder _ content: () -> some View) -> some View {
@@ -226,6 +239,11 @@ struct MenuPanel: View {
                 Text(me.look.character.animal).font(.system(size: 12)).foregroundStyle(.secondary).padding(.leading, 10)
             }
         }
+        HStack {
+            Text("Pointer").font(.system(size: 12)).foregroundStyle(.secondary)
+            Picker("Pointer speed", selection: $pointerSpeed) { ForEach(Guide.Speed.allCases, id: \.rawValue) { Text($0.rawValue.capitalized).tag($0.rawValue) } }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
+        }
+        .padding(.horizontal, 4)
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
             ForEach(Look.Character.allCases, id: \.self) { c in
                 let on = me.look.character == c
@@ -250,6 +268,14 @@ struct MenuPanel: View {
             Line(inset: 12)
             permission("Look at pictures", "For images, charts and designs", canPicture) { CGRequestScreenCaptureAccess() }
         }
+        Card { Switch("Notice changes in pictures", icon: "photo", isOn: $watchesPictures).disabled(!canPicture) }
+        Note("While a job is on, Fen compares small grey copies of the window it works in, on this Mac, to notice what shows no words. They’re never kept or sent. It tells your model only that something changed.")
+        Card {
+            Switch("Only when I say “\(me.look.displayName)”", icon: "person.wave.2", isOn: $onlyByName)
+            Line()
+            Switch("Speak answers", icon: "speaker.wave.2.bubble", isOn: $speaks)
+        }
+        Note("Keep listening leaves the microphone on until you stop, quit, or your Mac locks or sleeps. Fen transcribes on this Mac. What doesn’t sound meant for it is shown for a moment and sent nowhere, but it can’t tell voices apart. Answers are spoken by your Mac, and stop when you talk.")
         Card { Switch("Send the window with each request", icon: "bolt", isOn: $sendsWindow) }
         Note("Faster when you ask about what’s in front of you. Your model then gets the words in that window every time, even when they’re not needed. Never pictures, password boxes or hidden apps.")
         if let app = me.front, let id = app.bundleIdentifier, let name = app.localizedName {
