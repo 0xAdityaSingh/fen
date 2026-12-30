@@ -8,13 +8,21 @@ const FACES={fen:['Fen','#F2803F','#C2D6EA'],bao:['Bao','#7FA66A','#D3E0C2'],hoo
 // ---- where Fen is, and where it looks ----
 const fen=$('#fen'),skin=fen.firstElementChild,spot=$('#spot'),pop=$('#pop'),arrow=$('#arrow');
 let who='fen',cell='',happy=0,mouse=null,tip=null,docked=false;
+// Drawn live where the browser can. If it can't keep up, it draws smaller, and if it can't at all, pictures do.
+const cv=document.createElement('canvas'),pose={gx:0,gy:0,joy:0,sway:0,open:1};let live=null,drawn='',last=0,late=0,sharp=1,s2=430,d2=100;try{live=window.Face&&Face.make(cv)}catch{}if(live)skin.append(cv);
 const box=()=>{const s=spot.getBoundingClientRect(),d=innerWidth<=820?72:100,k=io(cl(scrollY/(innerHeight*.72)));return{x:lerp(s.left,innerWidth-d-16,k),y:lerp(s.top+scrollY*.55,innerHeight-d-14,k),w:lerp(s.width,d,k),k}};
-function look(){const b=box();fen.style.transform=`translate(${b.x}px,${b.y}px) scale(${b.w/430})`;
+function look(){const b=box();s2=Math.min(430,spot.offsetWidth);d2=innerWidth<=820?72:100;fen.style.transform=`translate(${b.x}px,${b.y}px) scale(${b.w/430})`;
   if(docked!=(b.k>.97)){docked=!docked;fen.classList.toggle('docked',docked);fen.tabIndex=docked?0:-1;if(!docked)open(false);else if(run)open(true)}
-  const to=tip||mouse,f=(v,n)=>Math.round((cl(v/2+.5))*n);let u=3,v=2;
-  if(to){u=f((to.x-b.x-b.w/2)/(innerWidth*.45),6);v=f((to.y-b.y-b.w*.55)/(innerHeight*.5),4)}
-  if(performance.now()<happy)[u,v]=[2,5];else if(!calm&&performance.now()%4300<110)[u,v]=[0,5];
-  const c=`${u/6*100}% ${v/5*100}%`;if(c!=cell)skin.style.backgroundPosition=cell=c}
+  const to=tip||mouse,now=performance.now(),dt=Math.min(.05,(now-last)/1000);last=now;
+  const aim={gx:to?Math.max(-1,Math.min(1,(to.x-b.x-b.w/2)/(innerWidth*.45))):0,gy:to?Math.max(-1,Math.min(1,(to.y-b.y-b.w*.55)/(innerHeight*.5))):0,joy:now<happy?1:0},was=pose.gx;
+  // Eyes glide to where they're going, however jumpy the mouse is.
+  for(const n in aim)pose[n]=calm?aim[n]:pose[n]+(aim[n]-pose[n])*(1-Math.exp(-dt*(n=='joy'?14:9)));
+  if(!calm&&dt)pose.sway+=(Math.max(-1,Math.min(1,(was-pose.gx)/dt*.35))-pose.sway)*(1-Math.exp(-dt*7));
+  const d=now%4300;pose.open=calm||d>260?1:Math.abs(d-130)/130;
+  if(live&&!live.lost){const px=Math.round((docked?d2:s2)*Math.min(2,devicePixelRatio||1)*sharp),key=who+px+[pose.gx,pose.gy,pose.joy,pose.sway,pose.open].map(v=>v.toFixed(3));
+    if(key==drawn)return;if(live.draw(who,pose,px,sharp<1?1:2)){if(drawn&&dt>.024&&sharp>.4&&++late>12){sharp*=.75;late=0}else if(dt<.02&&late)late-=.5;drawn=key;cv.style.visibility='visible';skin.style.backgroundImage='none'}return}
+  if(live&&live.lost){live=null;cv.remove();skin.style.backgroundImage=`url(faces/${who}.webp)`}
+  const f=(v,n)=>Math.round((v/2+.5)*n),[u,v]=pose.joy>.5?[2,5]:pose.open<.35?[0,5]:pose.open<.65?[1,5]:[f(pose.gx,6),f(pose.gy,4)],c=`${u/6*100}% ${v/5*100}%`;if(c!=cell)skin.style.backgroundPosition=cell=c}
 const tick=()=>{look();requestAnimationFrame(tick)};
 addEventListener('pointermove',e=>{mouse={x:e.clientX,y:e.clientY}},{passive:true});
 function open(on){pop.classList.toggle('open',on);fen.setAttribute('aria-expanded',on)}
@@ -26,7 +34,8 @@ fen.addEventListener('animationend',()=>fen.classList.remove('hop'));
 const line=$('#line');
 for(const n of['bao','hoot','bruno','clover','fen','onyx','lotl','koa','pond']){const b=document.createElement('button');b.type='button';b.dataset.n=n;b.setAttribute('aria-pressed',n=='fen');b.innerHTML=`<img src="faces/${n}-small.webp" width="220" height="220" alt="">${FACES[n][0]}`;b.onclick=()=>wear(n);line.append(b)}
 let want='';
-function wear(n){want=n;const im=new Image();im.onload=()=>{if(want!=n)return;who=n;skin.style.backgroundImage=`url(${im.src})`;fen.style.visibility='visible';root.style.setProperty('--accent',FACES[n][1]);root.style.setProperty('--room',FACES[n][2]);line.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.n==n));label()};im.src=`faces/${n}.webp`}
+function wear(n){want=n;const done=()=>{if(want!=n)return;who=n;fen.style.visibility='visible';root.style.setProperty('--accent',FACES[n][1]);root.style.setProperty('--room',FACES[n][2]);line.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.n==n));label()};
+  if(live&&!live.lost)return done();const im=new Image();im.onload=()=>{if(want==n)skin.style.backgroundImage=`url(${im.src})`;done()};im.src=`faces/${n}.webp`}
 const light=$('#light');light.onclick=()=>{root.toggleAttribute('data-night');label()};
 const night=()=>root.hasAttribute('data-night');
 
