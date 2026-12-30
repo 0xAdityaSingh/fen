@@ -100,6 +100,8 @@ The first build makes a signing certificate that only your Mac uses, so macOS re
 | Use other keys to talk | Click **⌃ Space to talk** at the bottom of Fen's menu |
 | Type instead | Click Fen in the menu bar |
 | Stop what it's doing | <kbd>Esc</kbd> twice, or type or say “stop” |
+| Do little things at once | Say “scroll down”, “next tab”, “new tab”, “go back” or “zoom in”. No model is asked. If the app has no such command, the model gets it instead |
+| Skip or pause a job | Say “skip that”, “skip the next one”, or “pause” and later “go on” |
 | Correct it while it works | Type in Fen's menu, or say “no, …” or “wait, …”. What's already done stays done |
 | Use your mouse while it works | Just move it. Fen waits, and carries on when you stop |
 | Move it | Drag it |
@@ -137,9 +139,9 @@ If Fen can't hear you, turn on Dictation in System Settings › Keyboard. It nee
 ```
 Sources/     the app, in Swift, with no other packages
 Resources/   the app icon and the DMG's background
-scripts/     signing, test.sh, live-test.sh, preview.sh, and release.sh, which makes Fen.dmg
+scripts/     signing, test.sh, live-test.sh, mic-test.sh, preview.sh, and release.sh, which makes Fen.dmg
 Tests/       checks that run against pretend windows
-Live/        checks with real clicks and keys, on a window made for it
+Live/        checks with real clicks and keys, on a window made for it, and with the real microphone
 Fixture/     that window
 Preview/     a window that shows Fen's pointer and words on made-up mail
 docs/        the website
@@ -151,6 +153,8 @@ build.sh     builds, signs and checks Fen.app
 |---|---|
 | `Fen.swift` | The app, voice, safety rules, Claude, and the character's behavior |
 | `Screen.swift` | Reads windows, clicks and types |
+| `Microphone.swift` | Opens and closes the microphone |
+| `Instant.swift` | Little things done without a model, and “skip”, “pause” and “go on” |
 | `Run.swift` | Ends old work for good when you stop or correct it |
 | `Watcher.swift` | Keeps an eye on the window between steps |
 | `Targets.swift` | Notices when more than one thing fits, so Fen asks |

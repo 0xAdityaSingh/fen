@@ -378,3 +378,41 @@ private let list = "Clothes\nRain hat\nSocks\nSoap\nToothbrush"
     }
     await test("an ordinary question takes one turn, as before") { let m = Mail(["Mia"]); let (me, heard) = try await desk(m) { _, _, _, _ in "Nine." }; me.typed("What's four and five?"); await idle(me); expect(heard().count == 1 && me.caption == "Nine.", "\(heard().count)") }
 }
+
+/// Little things done at once, and what can be said to a job that's going on.
+@MainActor func instantly() async {
+    print("At once, without a model")
+    Instant.check()
+    func desk(_ hold: Hold? = nil, menu: [String: String] = [:], hands: Bool = false) async throws -> (Assistant, Mail, () -> [String]) {
+        let me = Assistant(), m = Mail(["Mia"]); var heard: [String] = []
+        me.guide.user = Hand(at: { .zero }, down: { false }, rested: { 60 }); m.app.stage.lines = { m.app.lines }; m.app.stage.menu = menu; m.app.stage.key = { m.app.done.append($0) }; m.app.stage.input = { if case .scroll(let y, let x) = $0 { m.app.done.append(y < 0 ? "down" : y > 0 ? "up" : x < 0 ? "right" : "left") } }
+        try await me.rig(m.app.stage) { t, _ in heard.append(t); await hold?.wait(); return "Done." }
+        me.pose(.listening, listening: true); return (me, m, { heard })
+    }
+    func soon(_ ok: () -> Bool) async { for _ in 0..<400 where !ok() { try? await Task.sleep(for: .milliseconds(5)) } }
+    let browser = ["cmd+shift+]": "Show Next Tab", "cmd+shift+[": "Show Previous Tab", "cmd+[": "Back", "cmd+t": "New Tab", "cmd+=": "Zoom In"]
+    await test("scroll down turns the page, and no model hears of it") {
+        let (me, m, heard) = try await desk(); me.voice.onSaid("Scroll down."); await soon { me.phase == .reply }; expect(!m.app.done.isEmpty && Set(m.app.done) == ["down"] && heard().isEmpty && me.listening, "\(m.app.done), \(heard())"); me.end()
+    }
+    await test("tabs, back and zoom use the app's own keys, without an OK") {
+        for (said, key) in [("next tab", "cmd+shift+]"), ("previous tab", "cmd+shift+["), ("go back", "cmd+["), ("new tab", "cmd+t"), ("zoom in", "cmd+=")] { let (me, m, heard) = try await desk(menu: browser); me.voice.onSaid(said); await soon { !m.app.done.isEmpty }; expect(m.app.done == [key] && heard().isEmpty && me.phase != .ask, "\(said): \(m.app.done), \(heard())"); me.end() }
+    }
+    await test("an app without that in its menus: no key, and the model gets it. “Send Backward” isn't “Back”") {
+        for (said, menu) in [("go back", ["cmd+[": "Send Backward"]), ("go back", ["cmd+[": "Shift Left"]), ("new tab", ["cmd+t": "Show Fonts"]), ("next tab", [:])] { let (me, m, heard) = try await desk(menu: menu); me.voice.onSaid(said); await soon { !heard().isEmpty }; expect(m.app.done.isEmpty && heard() == [said], "\(said): \(m.app.done), \(heard())"); me.end() }
+    }
+    await test("more than that goes to the model") { let (me, m, heard) = try await desk(menu: browser); me.voice.onSaid("Scroll down to the prices"); await soon { !heard().isEmpty }; expect(heard() == ["Scroll down to the prices"] && m.app.done.isEmpty, "\(heard()), \(m.app.done)"); me.end() }
+    func working(_ g: Hold) async throws -> (Assistant, () -> [String]) { let (me, _, heard) = try await desk(g); me.voice.onSaid("Find the invoice"); await soon { !heard().isEmpty }; return (me, heard) }
+    await test("skip that: the job ends for good, and the next one starts") {
+        let g = Hold(), (me, heard) = try await working(g); me.voice.onSaid("Write to Sam"); me.voice.onSaid("Skip that"); await soon { heard().count == 2 }; expect(heard() == ["Find the invoice", "Write to Sam"], "\(heard())"); g.go(); await soon { !me.busy }; expect(heard().count == 2, "\(heard())"); me.end()
+        let h = Hold(), (you, told) = try await working(h); you.voice.onSaid("skip"); expect(!you.busy && you.caption == "Skipped", "\(you.phase)"); h.go(); try await Task.sleep(for: .milliseconds(50)); expect(told().count == 1 && you.caption == "Skipped", "\(told())"); you.end()
+    }
+    await test("skip the next one: this job goes on, and nothing follows") { let g = Hold(), (me, heard) = try await working(g); me.voice.onSaid("Write to Sam"); me.voice.onSaid("Skip the next one"); expect(me.busy, "stopped"); g.go(); await soon { !me.busy }; try await Task.sleep(for: .milliseconds(30)); expect(heard() == ["Find the invoice"], "\(heard())"); me.end() }
+    await test("pause holds still, go on carries on, and what was next still comes") {
+        let g = Hold(), (me, heard) = try await working(g); me.voice.onSaid("Write to Sam"); me.voice.onSaid("Pause"); expect(!me.busy, "still going"); g.go(); try await Task.sleep(for: .milliseconds(50)); expect(heard().count == 1, "\(heard())")
+        me.voice.onSaid("Go on"); await soon { heard().count == 3 }; expect(heard().count == 3 && heard()[1].contains("They first asked: “Find the invoice”") && heard()[1].contains("Go on with it") && heard()[2] == "Write to Sam", "\(heard())"); me.end()
+    }
+    await test("with nothing going on, they're words like any others") { for s in ["Pause", "Resume", "Skip that"] { let (me, _, heard) = try await desk(); me.voice.onSaid(s); await soon { !heard().isEmpty }; expect(heard() == [s], "\(s): \(heard()), \(me.phase), \(me.caption), \(String(describing: me.doubt))"); me.end() } }
+    await test("something new after a pause is a new request, and the old one is gone") { let g = Hold(), (me, heard) = try await working(g); me.voice.onSaid("Pause"); g.go(); me.voice.onSaid("What time is it"); await soon { heard().count == 2 && !me.busy }; me.voice.onSaid("Go on"); await soon { heard().count == 3 }; expect(Array(heard().dropFirst()) == ["What time is it", "Go on"], "\(heard())"); me.end() }
+    await test("while a job is on, “scroll down” waits its turn instead of moving the window under it") { let g = Hold(), (me, m, heard) = try await desk(g); me.voice.onSaid("Find the invoice"); await soon { !heard().isEmpty }; me.voice.onSaid("Scroll down"); try await Task.sleep(for: .milliseconds(60)); expect(m.app.done.isEmpty, "\(m.app.done)"); g.go(); await soon { !m.app.done.isEmpty }; expect(Set(m.app.done) == ["down"] && heard().count == 1, "\(m.app.done), \(heard())"); me.end() }
+    await test("a hidden app isn't scrolled") { let a = Pretend(); await a.start("x"); a.hands.may = { _ in false }; let did = try await a.hands.instant(.scroll(.down, 1), in: .current); expect(!did && a.done.isEmpty, "\(a.done)") }
+}

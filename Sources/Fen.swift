@@ -44,10 +44,8 @@ final class Voice: @unchecked Sendable {
     var onLevel: @MainActor (Double) -> Void = { _ in }
     var onProblem: @MainActor (String) -> Void = { _ in }
 
-    // Everything below is touched on the main queue, except `request`, which the audio thread reads under `lock`.
-    private var engine = AVAudioEngine()
-    private var tapped = false
-    private var changed: NSObjectProtocol?
+    // Everything below is touched on the main queue, except `request`, which the microphone's queue reads under `lock`.
+    private let microphone = Microphone()
     private let recognizer = SFSpeechRecognizer()
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -80,7 +78,7 @@ final class Voice: @unchecked Sendable {
     /// In the middle of something being said.
     var isHearing: Bool { on && !text.isEmpty }
     func stop() {
-        guard on else { return } // touching the input node when idle could ask for the microphone
+        guard on else { return }
         on = false
         turn += 1
         text = ""
@@ -88,16 +86,7 @@ final class Voice: @unchecked Sendable {
         task?.cancel()
         task = nil
         setRequest(nil)
-        close()
-    }
-    private func close() {
-        if let changed { NotificationCenter.default.removeObserver(changed) }
-        changed = nil
-        if tapped {
-            engine.inputNode.removeTap(onBus: 0)
-            tapped = false
-        }
-        engine.stop()
+        microphone.close()
     }
     private func fail(_ message: String) { stop(); MainActor.assumeIsolated { onProblem(message) } }
     private func setRequest(_ r: SFSpeechAudioBufferRecognitionRequest?) { lock.withLock { request = r } }
@@ -106,29 +95,15 @@ final class Voice: @unchecked Sendable {
         guard let recognizer, recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
             return fail("Turn on Dictation in System Settings › Keyboard so I can understand you on this Mac")
         }
-        // A new engine each time: an old one remembers the microphone it was made with, and fails once that's gone.
-        engine = AVAudioEngine()
-        let input = engine.inputNode, format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0 else { return fail("I can’t find a microphone") }
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        microphone.open({ [weak self] sound, loud in
             guard let self else { return }
-            self.lock.withLock { self.request }?.append(buffer)
-            guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
-            var sum: Float = 0
-            for i in 0..<Int(buffer.frameLength) { sum += samples[i] * samples[i] }
-            let level = min(1, Double((sum / Float(buffer.frameLength)).squareRoot()) * 9)
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.onLevel(level) } }
-        }
-        tapped = true
-        do { engine.prepare(); try engine.start() } catch { return fail("The microphone didn’t start") }
-        // Headphones coming or going stop the engine. Carry on with whatever microphone there is now.
-        changed = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                guard let self, self.on, !self.engine.isRunning else { return }
-                self.close()
-                self.open()
-            }
-        }
+            lock.withLock { self.request }?.appendAudioSampleBuffer(sound)
+            let level = min(1, loud * 9)
+            DispatchQueue.main.async { MainActor.assumeIsolated { if self.on { self.onLevel(level) } } }
+        }, lost: { [weak self] in
+            // Headphones coming or going. Carry on with whatever microphone there is now.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if let self, self.on { self.microphone.close(); self.open() } }
+        }, failed: { [weak self] in self?.fail($0) })
         text.isEmpty ? listen() : finish()
     }
     /// One recognition request per thing said, so a new sentence never carries the last one.
@@ -169,6 +144,7 @@ final class Voice: @unchecked Sendable {
     static func pause(after heard: String) -> Double {
         let words = heard.lowercased().split { !$0.isLetter && $0 != "'" && $0 != "’" }.map(String.init)
         guard let last = words.last else { return 1.1 }
+        if Instant.of(heard) != nil || Instant.steer(heard) != nil { return 0.5 }
         if hanging.contains(last) { return 1.7 }
         return words.count == 1 && !["stop", "yes", "no", "cancel", "allow", "undo", "clear", "goodbye", "bye"].contains(last) ? 1.1 : 0.7
     }
@@ -896,6 +872,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
     private var course: Course?             // what that's about
     private var left: Hands.Before?         // the window the last one ended in
     private var held: (course: Course, since: Date)?    // stopped by “wait”, until the user says what they want instead
+    private var paused: (course: Course, next: String?)?  // stopped by “pause”, until they say to go on
     #if TESTS
     /// Instead of a model, and instead of real windows. `letGo` is how long to wait for a stopped go.
     var engine: ((String, Hands) async throws -> String)?
@@ -1120,6 +1097,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
     }
     private func cancelJob() {
         next = nil
+        paused = nil
         course = nil
         held = nil
         halt()
@@ -1145,7 +1123,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
         if mouth.isEcho(text) { return } // only itself
         mouth.hush()
         // With the microphone always on, not everything is for Fen. While it works, only a plain correction or stop gets through, as before.
-        if handsFree, phase != .question, phase != .ask, !Self.commands.contains(Self.plain(text)), !(busy && (Course.corrects(text) || Course.holds(text))) {
+        if handsFree, phase != .question, phase != .ask, !Self.commands.contains(Self.plain(text)), !steers(text), Directed.byName || busy || Instant.of(text, name: look.displayName) == nil, !(busy && (Course.corrects(text) || Course.holds(text))) {
             let english = Locale.current.language.languageCode == .english
             func judge(_ since: Double) -> Bool { Directed.judge(text, name: look.displayName, since: since, english: english) == .yes }
             let plain = judge(.infinity)
@@ -1191,6 +1169,7 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
             cancelJob()
             return flash("Stopped")
         }
+        if steers(text), let how = Instant.steer(text) { return steer(how) }
         // An open question gets its answer. That isn't a correction.
         if phase == .question { asked?.answer(text); return }
         if !typed, !busy, !guide.marks.isEmpty, ["clear", "clear it", "clear that", "clear the screen", "clear the drawings", "hide that", "remove that", "remove the drawings", "got it"].contains(word) { guide.wipe(); return show(.listening) }
@@ -1200,14 +1179,66 @@ enum Phase: Equatable { case rest, listening, working, reply, ask, question }
         next = [next, text].compactMap { $0 }.joined(separator: next?.last?.isPunctuation == false ? ". " : " ")
         if phase == .working { show(.working, "Follow-up queued") }
     }
+    /// “Skip that” and “pause” are about a job that's going on, and “go on” is about one that was paused. Otherwise they're words like any others: “pause” may be about the music.
+    private func steers(_ text: String) -> Bool {
+        switch Instant.steer(text) { case .skip, .pause: phase == .working || phase == .ask; case .drop: busy && next != nil; case .resume: !busy && paused != nil; case nil: false }
+    }
+    private func steer(_ how: Instant.Steer) {
+        switch how {
+        case .skip:
+            let after = next
+            cancelJob()
+            guard let after else { return flash("Skipped") }
+            phase = .rest
+            ask(after)
+        case .drop: next = nil; show(phase, "Dropped what was next")
+        case .pause:
+            guard let c = course else { return cancelJob() }
+            let after = next
+            cancelJob()
+            paused = (c, after)
+            flash("Paused. Say “go on” when you’re ready.")
+        case .resume:
+            guard let p = paused else { return }
+            var c = p.course
+            c.changes.append("Go on with it from where you stopped.")
+            job?.cancel()
+            begin(c)
+            next = p.next
+        }
+    }
     func ask(_ text: String) {
         // After “wait”, this is what they want instead.
         if let held, Date.now.timeIntervalSince(held.since) < 120 { self.held = nil; var c = held.course; c.changes.append(text); return begin(c) }
         held = nil
         if busy { cancelJob() } else { job?.cancel(); run?.end() }
+        paused = nil
         if let opened = opened == nil ? Shortcut.run(text) : nil { stopWatchingEscape(); Sound.done.play(); return flash(opened) }
+        if opened == nil, let i = Instant.of(text, name: look.displayName), let front { return instant(i, in: front, or: text) }
         freshen()
         begin(Course(first: text, early: opened))
+    }
+    /// At once, without a model. What the app in front has no way to do goes to the model after all.
+    private func instant(_ i: Instant, in app: NSRunningApplication, or text: String) {
+        let mine = Run()
+        run = mine; lastUsed = .now
+        #if TESTS
+        let app = NSRunningApplication.current // not whatever is open on this Mac
+        #endif
+        job = Task { await Run.$now.withValue(mine) {
+            // Made in here, so it works for this one and not for a job that has just ended.
+            let hands = Hands(screen: screen, front: app, hiddenApps: { self.hiddenApps }, guide: guide, step: { _ in }, approve: { [weak self] in if let self, mine.isOn { await self.approve($0, $1) } else { false } })
+            #if TESTS
+            hands.may = { _ in true }
+            #endif
+            var trouble: String?, did = false
+            do { did = try await hands.instant(i, in: app) } catch { trouble = (error as? Screen.Problem)?.message }
+            guard Run.live else { return mine.finish() }
+            mine.finish()
+            if did || trouble != nil { return flash(trouble ?? i.done, upset: trouble != nil) }
+            freshen()
+            begin(Course(first: text))
+        } }
     }
     /// The user changed their mind. What was going on ends here, and one new go starts, knowing what was asked, what was said since and what's already done.
     func correct(_ text: String) {
@@ -2091,6 +2122,7 @@ final class BodyHost: NSHostingView<DotBody> {
             for c in Look.Character.allCases { Guard.must(Studio.shared?.photograph(Look(character: c), Face(), pixels: 64) != nil, "drawing \(c)") }
             for s in [Sound.listen, .rest, .click, .ask, .done, .oops] { Guard.must((NSSound(data: s.wav)?.duration ?? 0) > 0.3, "sound \(s)") }
             Updates.check()
+            Instant.check()
             Mark.check()
             for (said, n, arrow, words) in [("[12] Search is here.", 12, false, "Search is here."), ("[point 12] Here.", 12, true, "Here."), (" [7]: Resets it.", 7, false, "Resets it."), ("You have [3] new.", nil, false, "You have [3] new."),
                                             ("[4]", nil, false, "[4]"), ("It is 9.\n\n[1] Nine.", nil, false, "It is 9.\n\nNine.")] as [(String, Int?, Bool, String)] {

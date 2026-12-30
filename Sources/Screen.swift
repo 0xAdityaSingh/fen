@@ -1187,6 +1187,7 @@ actor Screen {
         if let stage { stage.on { stage.key(combo) } }
         #endif
     }
+    private static let shifted = ["]": "}", "[": "{", "=": "+", "-": "_", ",": "<", ".": ">", "/": "?"]
     /// What the app's menus call a shortcut, such as “Send”. Empty if they don't list it.
     func meaning(_ combo: String) -> String {
         #if TESTS
@@ -1197,10 +1198,16 @@ actor Screen {
         AXUIElementSetMessagingTimeout(app, 0.4)
         // As Accessibility counts them: 8 means without ⌘.
         let mods = (parts.contains("shift") ? 1 : 0) + (parts.contains("opt") ? 2 : 0) + (parts.contains("ctrl") ? 4 : 0) + (parts.contains("cmd") ? 0 : 8)
+        // Shift and ] can also be written as }, without the shift.
+        let other = parts.contains("shift") ? Self.shifted[main] : nil
         let deadline = Date.now.addingTimeInterval(0.6)
         func find(_ e: AXUIElement, _ depth: Int) -> String? {
             for c in children(e) where Date.now < deadline {
-                if get(c, "AXMenuItemCmdModifiers") as? Int == mods, (get(c, "AXMenuItemCmdChar") as? String)?.lowercased() == main || get(c, "AXMenuItemCmdVirtualKey") as? Int == Int(code) { return text(c, "AXTitle") }
+                let has = get(c, "AXMenuItemCmdModifiers") as? Int
+                if has == mods || (other != nil && has == mods - 1) {
+                    let char = (get(c, "AXMenuItemCmdChar") as? String)?.lowercased()
+                    if has == mods && (char == main || get(c, "AXMenuItemCmdVirtualKey") as? Int == Int(code)) || (other != nil && char == other) { return text(c, "AXTitle") }
+                }
                 if depth < 4, let found = find(c, depth + 1) { return found }
             }
             return nil
@@ -1647,7 +1654,7 @@ extension Guard {
 
 /// One request's use of the screen.
 @MainActor final class Hands {
-    private let screen: Screen
+    let screen: Screen
     private let front: NSRunningApplication?    // where the request started; it stays there even if the user moves on
     private let hiddenApps: () -> Set<String>
     private let step: (String) -> Void
@@ -1680,6 +1687,7 @@ extension Guard {
     private var asked = ""
     private var heldBack = false            // the last step wasn't done because the window had changed
     let watcher = Watcher()
+    func aim(at app: NSRunningApplication) { current = app }
     #if TESTS
     var job: Run? { run }
     func working(in app: NSRunningApplication) { current = app }

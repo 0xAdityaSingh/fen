@@ -25,6 +25,7 @@ import AppKit
         await shortcuts()
         await systemSettings()
         await everyday()
+        await instantly()
         print(Kit.failed.isEmpty ? "\nPassed: \(Kit.checks) checks" : "\nFAILED: \(Kit.failed.count) of \(Kit.checks) checks")
         exit(Kit.failed.isEmpty ? 0 : 1)
     }

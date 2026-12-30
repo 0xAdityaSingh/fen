@@ -29,7 +29,7 @@ final class Row: NSTableCellView {}
     @objc func slid(_ s: NSSlider) { note("slider \(Int(s.doubleValue))") }
     func applicationDidFinishLaunching(_: Notification) {
         let main = NSMenu(), item = NSMenuItem(); main.addItem(item); let sub = NSMenu(); item.submenu = sub; sub.addItem(NSMenuItem(title: "Quit fixture", action: #selector(NSApplication.terminate), keyEquivalent: "q"))
-        let edit = NSMenuItem(); main.addItem(edit); let e = NSMenu(title: "Edit"); edit.submenu = e; e.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll), keyEquivalent: "a")); NSApp.mainMenu = main
+        let edit = NSMenuItem(); main.addItem(edit); let e = NSMenu(title: "Edit"); edit.submenu = e; e.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll), keyEquivalent: "a")); for (t, k) in [("Show Next Tab", "}"), ("Shift Left", "[")] { let i = NSMenuItem(title: t, action: #selector(menu), keyEquivalent: k); i.target = self; e.addItem(i) }; NSApp.mainMenu = main
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 620), styleMask: [.titled, .closable], backing: .buffered, defer: false); window.title = "Fen fixture (a test, nothing real)"; window.isReleasedWhenClosed = false
         let pad = Pad(); pad.note = { [weak self] in self?.note($0) }; pad.translatesAutoresizingMaskIntoConstraints = false; pad.heightAnchor.constraint(equalToConstant: 90).isActive = true
         let context = NSMenu(); for t in ["Copy name", "Rename", "Delete row"] { let i = NSMenuItem(title: t, action: #selector(menu), keyEquivalent: ""); i.target = self; context.addItem(i) }

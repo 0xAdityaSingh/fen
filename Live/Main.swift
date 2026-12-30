@@ -164,6 +164,10 @@ import AppKit
             await r.go("drag", ["x": f.minX - w.minX + 9, "y": f.midY - w.minY, "to_x": f.maxX - w.minX - 9, "to_y": f.midY - w.minY, "what": "volume"]); await stop.value; try await Task.sleep(for: .milliseconds(200)); let v = await r.values()
             expect(!CGEventSource.buttonState(.combinedSessionState, button: .left) && (Int(v.split(separator: "|").first { $0.hasPrefix("slider=") }?.dropFirst(7) ?? "") ?? 99) < 10, v)
         }
+        await test("said at once: the app's own “next tab”, and no key where the menu means something else") {
+            try await r.fresh(); let n = r.log.count, t = Date(), did = try await r.hands.instant(.nextTab, in: r.app); let took = Date().timeIntervalSince(t); _ = await r.until(1) { r.log.dropFirst(n).contains("menu Show Next Tab") }
+            let back = try await r.hands.instant(.back, in: r.app); try await Task.sleep(for: .milliseconds(100)); expect(did && !back && r.asked.isEmpty && r.events(since: n).filter { $0.hasPrefix("menu") } == ["menu Show Next Tab"], "\(did), \(back), \(r.asked), \(r.events(since: n))"); print("        next tab took \(Int(took * 1000)) ms")
+        }
         await test("scrolling a list moves that list") { try await r.fresh(); await r.go("scroll", ["direction": "down", "item": r.n("Row 3", "row")]); let down = await r.values(); expect(!down.contains("top=0"), down) }
         await test("a place in a picture is refused once the window has moved") { try await r.fresh(); let said = await r.go("click_at", ["x": 10, "y": 10, "what": "pad"]); expect(said.contains("picture"), said) }
 
