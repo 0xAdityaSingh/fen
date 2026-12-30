@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Fen film 5: storyboard</title>
+<style>
+@font-face{font-family:Brand;src:url("../source/fonts/Inter.ttf");font-weight:100 900}
+*{box-sizing:border-box}html,body{margin:0;background:#14181F;color:#F0F3F6;font-family:Brand,system-ui,sans-serif;letter-spacing:-.01em}
+.board{width:1920px;padding:44px 21px 54px 21px}h1{margin:0 0 8px;font-size:44px;font-weight:720;letter-spacing:-.04em}
+.sub{font-size:18px;color:#B4BCC7;margin-bottom:30px;max-width:1330px;line-height:1.5}.sub b{font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(4,450px);gap:40px 26px}
+.frame{position:relative;width:450px;height:253px;border-radius:10px;overflow:hidden;background:#C2D6EA}.s{position:absolute;left:0;top:0;width:1600px;height:900px;transform:scale(.28125);transform-origin:0 0;color:#14181F}.s *{position:absolute}.s span,.s b,.s br{position:static}
+.num{position:absolute;left:12px;top:10px;width:36px;height:36px;border-radius:50%;background:#fff;color:#14181F;font-weight:700;font-size:18px;display:grid;place-items:center;z-index:2}
+.t{font-size:14px;color:#8E98A6;margin-top:12px;font-variant-numeric:tabular-nums}.b{font-size:21px;font-weight:660;margin:2px 0 5px;letter-spacing:-.025em}.vo{margin:0 0 6px;font-size:15.5px;color:#9DBBFF}.d,.mv,.tr{font-size:15px;line-height:1.45}.d{color:#C3CAD4}.mv{margin-top:8px;color:#F5D04E}.tr{margin-top:8px;color:#4FE0A6}
+/* pieces of a frame */
+.face{background-size:700% 600%}.hl{left:0;right:0;top:66px;text-align:center;font-size:104px;font-weight:760;letter-spacing:-.045em;line-height:1}
+.pill{background:#141416;color:#fff;border-radius:44px;box-shadow:inset 0 0 0 2px #ffffff26,0 30px 60px -20px #0a142080;font-weight:620;letter-spacing:-.02em}
+.win{background:#fff;border-radius:30px;box-shadow:0 0 0 1px #0001,0 44px 100px -30px #0a142077}.win>.bar{left:0;right:0;top:0;height:64px;border-bottom:2px solid #14181f14;text-align:center;font-size:24px;font-weight:600;line-height:62px;color:#59616D}.win>.bar::before{content:"";position:absolute;left:28px;top:23px;width:18px;height:18px;border-radius:50%;background:#14181f2b;box-shadow:30px 0 #14181f2b,60px 0 #14181f2b}
+.ln{white-space:nowrap;font-size:42px;font-weight:540;letter-spacing:-.02em}.gr{color:#7A828E}
+</style></head><body>
+<div class="board"><h1>Fen film 5: one sentence</h1>
+<div class="sub">20 seconds, widescreen, sound but no narrator. Someone says one sentence, and we ride along with Fen’s pointer while it’s done. <b>The camera follows the pointer, and only ever moves right,</b> across one long wallpaper with every window on it. Small steps back, like fixing a word, happen inside a window, never with the camera. Blue is what the person says, yellow is what moves, green is how a shot becomes the next.</div>
+<div class="grid" id="g"></div></div>
+<script>
+const at=(x,y,w,h)=>`left:${x}px;top:${y}px;width:${w}px;${h?`height:${h}px;`:''}`;
+const face=(x,y,s,u,v,who='fen')=>`<div class="face" style="${at(x,y,s,s)}background-image:url(../../docs/faces/${who}.webp);background-position:${u/6*100}% ${v/5*100}%"></div>`;
+const still=(x,y,s,who)=>`<img src="../../docs/faces/${who}-small.webp" style="${at(x,y,s,s)}">`;
+const arrow=(x,y,s=1)=>`<svg viewBox="0 0 34 38" style="${at(x,y,92*s,103*s)}overflow:visible;filter:drop-shadow(0 8px 12px #0005)"><path d="M4 3 29 19 17.5 21.5 12 33Z" fill="#F2803F" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/></svg>`;
+const win=(x,y,w,h,t,inner)=>`<div class="win" style="${at(x,y,w,h)}"><div class="bar">${t}</div>${inner}</div>`;
+const ln=(x,y,t,c='',s='')=>`<div class="ln ${c}" style="left:${x}px;top:${y}px;${s}">${t}</div>`;
+const hl=t=>`<div class="hl">${t}</div>`;
+const mail=(x,day,extra='')=>win(x,230,1010,600,'New message',ln(48,92,'<span class="gr">To&nbsp;&nbsp;</span> <b>Sam Patel</b>')+`<div style="${at(48,162,914,2)}background:#14181f14"></div>`+ln(48,192,'Hi Sam,')+ln(48,268,`Picnic by the lake on ${day}`)+ln(48,330,'at one. I’ll bring the cake.')+extra);
+const F=[
+ // 1: Fen's forehead fills the frame
+ `<img src="art/fen.png" style="${at(-300,-640,2200,2200)}">`,
+ // 2
+ `<div style="${at(500,794,600,64)}background:radial-gradient(closest-side,#0a142055,#0a142000)"></div>`+face(510,300,580,3,1)+`<div class="pill" style="${at(330,88,940,190)}"></div>`+ln(382,118,'Email Sam the picnic plan','','color:#fff;font-size:56px;font-weight:640')+`<svg viewBox="0 0 836 40" style="${at(382,206,836,40)}"><path d="M0 20${[...Array(28)].map((_,i)=>`q7.5 ${(i%2?1:-1)*(8+26*Math.abs(Math.sin(i*1.7)))} 15 0t15 0`).join('')}" fill="none" stroke="#F2803F" stroke-width="7" stroke-linecap="round"/></svg>`,
+ // 3
+ hl('It looks it up.')+win(330,240,900,580,'Notes',ln(60,104,'Picnic plan','','font-size:60px;font-weight:740')+`<div style="${at(50,214,420,74)}background:#F2803F55;border-radius:14px"></div>`+ln(62,224,'Saturday, one o’clock')+ln(62,318,'By the lake')+ln(62,412,'I’m bringing the cake'))+arrow(770,490)+face(1290,600,230,1,1),
+ // 4
+ hl('It asks.')+`<div class="pill" style="${at(440,250,720,540)}border-radius:56px"></div>`+ln(500,300,'Which Sam?','','color:#fff;font-size:58px;font-weight:680')+`<div style="${at(490,404,620,104)}border-radius:28px;background:#F2803F"></div><div style="${at(490,526,620,104)}border-radius:28px;background:#ffffff1f"></div><div style="${at(490,648,620,104)}border-radius:28px;background:#ffffff1f"></div>`+ln(528,430,'Sam Patel','','font-weight:680')+ln(528,552,'Sam Lee','','color:#fff')+ln(528,674,'Somebody else','','color:#fff')+face(1210,570,260,0,1),
+ // 5
+ hl('It writes.')+mail(300,'Saturday')+arrow(782,640)+face(1350,610,220,1,2),
+ // 6
+ hl('Change your mind.')+mail(300,'<span style="color:#C4561A;font-weight:720">Sunday</span>',ln(480,214,'Saturday','gr','font-size:36px;opacity:.35;filter:blur(3px)'))+`<div class="pill" style="${at(960,356,460,112)}border-radius:56px"></div>`+ln(1010,384,'No, make it Sunday','','color:#fff;font-size:40px;font-weight:640')+arrow(880,540)+face(1330,610,220,0,2),
+ // 7
+ hl('You get the last word.')+mail(180,'Sunday',`<div style="${at(48,480,170,80)}border-radius:18px;background:#14181F"></div>`+ln(84,494,'Send','','color:#fff;font-size:38px;font-weight:660'))+arrow(340,780,1)+`<div class="pill" style="${at(780,530,600,290)}border-radius:46px"></div>`+ln(826,566,'Click “Send”?','','color:#fff;font-size:46px;font-weight:680')+ln(826,628,'To Sam Patel','','color:#ffffffa8;font-size:32px')+`<div style="${at(820,702,250,84)}border-radius:42px;background:#ffffff26"></div><div style="${at(1090,702,250,84)}border-radius:42px;background:#fff"></div>`+ln(890,720,'Don’t','','color:#fff;font-size:36px;font-weight:640')+ln(1162,720,'Allow','','font-size:36px;font-weight:660')+face(1390,600,200,0,2),
+ // 8
+ ['bao','hoot','bruno','clover'].map((w,i)=>still(112+i*132,170,138,w)).join('')+['onyx','lotl','koa','pond'].map((w,i)=>still(954+i*132,170,138,w)).join('')+face(660,84,280,2,5)+`<div class="hl" style="top:390px;font-size:150px">Say it.<br>Fen does it.</div>`+ln(0,734,'0xadityasingh.github.io/fen','','width:1600px;text-align:center;font-size:44px;font-weight:640')+ln(0,808,'Free and open source, for Mac. Sped up: real tasks take longer.','','width:1600px;text-align:center;font-size:27px;color:#4A5563'),
+];
+// [time, title, what the person says, what we see, what moves, how it becomes the next]
+const S=[
+ ['0.0–1.8s','Orange','','Orange fills the screen. It blinks. We’re much too close to Fen.','The camera pulls back, fast at first and then slowly, until Fen fits.','Fen’s ears prick up. The pull-back settles straight into shot 2.'],
+ ['1.8–4.0s','One sentence','“Email Sam the picnic plan.”','Fen listens. The words appear as they’re spoken.','The orange line dances with the voice. Fen leans in a little.','The line snaps into a pointer and shoots right. The black pill stretches after it into a window.'],
+ ['4.0–6.5s','It looks it up','','The plan is in Notes. Fen finds the line that matters.','From here the pointer stays near the middle, and the windows slide past it. A highlight runs under the words.','The highlight lifts off the page, folds in two, and lands as the first answer in shot 4.'],
+ ['6.5–8.8s','It asks','“Patel.”','There are two Sams. Only you know which, so Fen waits.','Fen tilts its head. The answer lights up as you say it.','The orange answer slides right and shrinks into the “To” line of an email.'],
+ ['8.8–11.3s','It writes','','The email fills in, word by word, with what the note said.','The camera drifts along at the speed of the typing.','The pointer reaches the end of the line and stops: somebody’s talking.'],
+ ['11.3–13.8s','Change your mind','“No, make it Sunday.”','Fen goes back and fixes that one word. The rest stays put.','“Saturday” rolls up and away, and “Sunday” rolls in behind it.','The pointer swings on down towards Send. The same window just carries on.'],
+ ['13.8–16.3s','You get the last word','','The pointer stops a hair short of Send. Fen looks at you. Nothing goes until you press Allow.','Everything holds, except the pointer breathing and Fen’s eyes. Then Allow is pressed.','Allow squashes a little, then grows until its white fills the screen and turns wallpaper blue.'],
+ ['16.3–20.0s','Say it. Fen does it.','','Fen drops in, pleased with itself. Eight friends pop up on either side.','They land one after another. Then it holds, so people can read the address.','The end.'],
+];
+g.innerHTML=S.map(([t,b,vo,d,mv,tr],i)=>`<div><div class="frame"><div class="num">${i+1}</div><div class="s">${F[i]}</div></div><div class="t">${t}</div><div class="b">${b}</div>${vo?`<div class="vo">${vo}</div>`:''}<div class="d">${d}</div><div class="mv">${mv}</div><div class="tr">→ ${tr}</div></div>`).join('');
+</script></body></html>
